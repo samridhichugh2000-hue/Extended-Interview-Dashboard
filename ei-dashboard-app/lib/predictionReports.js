@@ -130,20 +130,71 @@ function upcomingTrueNr(e, T) {
   }, 0);
 }
 // Target achievement (Koenig True NR vs the quarter's CSM target, one definition: lib/quarterTrueNr.js).
-// Strong performer: reached 75% of the target at ANY point of the running quarter (cumulative True NR at any month-end, API months incl. forward-booked)
-// AND finished the previous quarter at 75% or more -> never High concern.
-function strongAchiever(e, T) {
+// Target achievement: 70% or more of the running quarter's CSM target reached (Koenig True NR, one definition: lib/quarterTrueNr.js;
+// cumulative True NR of the quarter as it stands now, API months incl. forward-booked; a past peak does not count) -> the person is OK, whatever the other signals say:
+// they delivered what the score is meant to protect.
+function targetStatus(e, T) {
   const cur = quarterOf(istDateString(T));
-  const prev = cur.name === 'Q1' ? { name: 'Q4', year: cur.year - 1 } : { name: `Q${Number(cur.name.slice(1)) - 1}`, year: cur.year };
-  const tgt = (q) => (e.quarterTargets || []).find((t) => t.name === q.name && t.year === q.year && t.type !== 'ASM' && t.amount > 0);
-  const tc = tgt(cur), tp = tgt(prev);
-  if (!tc || !tp) return null;
-  const c = quarterTrueNr(e, cur), pq = quarterTrueNr(e, prev);
-  if (!c.monthsAvailable || !pq.monthsAvailable) return null;
+  const tc = (e.quarterTargets || []).find((t) => t.name === cur.name && t.year === cur.year && t.type !== 'ASM' && t.amount > 0);
+  if (!tc) return null;
+  const c = quarterTrueNr(e, cur);
+  if (!c.monthsAvailable) return null;
   let run = 0, peak = -Infinity;
   for (const m of c.months) if (m.trueNr != null) { run += m.trueNr; peak = Math.max(peak, run); }
-  const curPct = Math.round((peak / tc.amount) * 100), prevPct = Math.round((pq.total / tp.amount) * 100);
-  return curPct >= 75 && prevPct >= 75 ? { curPct, prevPct, note: `Target ${cur.name} peak ${curPct}% and ${prev.name} ${prevPct}% (both 75%+) → SC / True NR points set aside, max Watch` } : null;
+  const peakPct = Math.round((peak / tc.amount) * 100), nowPct = Math.round((run / tc.amount) * 100);
+  const L = (v) => `₹${r1(v / 1e5)} L`;
+  return { q: cur.name, peakPct, nowPct, text: `Target ${cur.name}: ${nowPct}% (True NR ${L(run)} of ${L(tc.amount)} target${peakPct > nowPct ? `; peaked at ${peakPct}%` : ''})` };
+}
+function strongAchiever(e, T) {
+  const ts = targetStatus(e, T);
+  return ts && ts.nowPct >= 70 ? { curPct: ts.nowPct, note: `Target ${ts.q}: ${ts.nowPct}% achieved now (70%+) → OK whatever the other signals say` } : null;
+}
+// True NR of the last 60 days, built from the monthly figures: a past month counts for the share of its days that fall inside the window,
+// the current month (month-to-date) counts in full. avgL = ₹ lakh per month over the days covered.
+function trueNrLast60(e, T, from) {
+  const items = [];
+  let total = 0;
+  for (const d of e.trueNrDetails || []) {
+    const i = keyIdx(d.month), v = Number(d.trueNr);
+    if (i == null || !Number.isFinite(v) || i > dateIdx(T)) continue;
+    const y = Math.floor(i / 12), m = i % 12;
+    const mStart = new Date(y, m, 1), mEnd = new Date(y, m + 1, 1);
+    const lo = Math.max(mStart.getTime(), from.getTime()), hi = Math.min(mEnd.getTime(), T.getTime());
+    if (hi <= lo) continue;
+    const frac = i === dateIdx(T) ? 1 : (hi - lo) / (mEnd - mStart);
+    total += v * frac;
+    items.push({ i, v, frac });
+  }
+  const days = Math.max(1, (T.getTime() - from.getTime()) / DAY);
+  return { items, total, days, avgL: items.length ? total / (days / 30.4) / 1e5 : null };
+}
+// Overseas people on Watch or High concern: what other Sales people from the SAME country had booked (NR) after the same number of months since joining
+// (joining month + completed months after it), so a low figure can be read against how that country's ramp-up really looks.
+// Peers need NR history covering their own joining month (the monthly NR feed starts Jun 2025) and enough completed months.
+function peerNrNote(e, all, now) {
+  const doj = parseDoj(e.doj);
+  if (!doj || !e.country || e.country === 'India') return null;
+  const jIdx = dateIdx(new Date(doj + 'T12:00:00')), last = dateIdx(now) - 1;
+  const n = last - jIdx + 1;
+  if (n < 1) return null;
+  const sumFirst = (q, j) => (q.nrMonthlyDetails || []).reduce((t, d) => { const i = keyIdx(d.month); return i != null && i >= j && i < j + n && Number.isFinite(Number(d.nr)) ? t + Number(d.nr) : t; }, 0);
+  const histStart = (q) => Math.min(...(q.nrMonthlyDetails || []).map((d) => keyIdx(d.month)).filter((i) => i != null));
+  const L = (v) => `₹${r1(v / 1e5)} L`;
+  if (histStart(e) > jIdx) return `Same-months comparison not possible — joined ${n} month${n === 1 ? '' : 's'} ago, but the monthly NR history only starts ${MON_TITLE[histStart(e) % 12]} ${Math.floor(histStart(e) / 12)}.`;
+  const peers = [];
+  for (const q of all) {
+    if (q.id === e.id || q.team !== 'Sales' || q.country !== e.country || isAsm(q)) continue;
+    const qd = parseDoj(q.doj);
+    if (!qd) continue;
+    const j = dateIdx(new Date(qd + 'T12:00:00'));
+    if (j + n - 1 > last || histStart(q) > j) continue; // not enough months yet / NR history does not reach their joining month
+    peers.push({ name: q.name, join: `${MON_TITLE[j % 12]} ${String(Math.floor(j / 12)).slice(-2)}`, total: sumFirst(q, j), gone: q.active === false || !!q.resignedOn });
+  }
+  peers.sort((a, b) => b.total - a.total);
+  const mine = sumFirst(e, jIdx);
+  const head = `NR after ${n} month${n === 1 ? '' : 's'} of joining — ${e.name.split(' ')[0]}: ${L(mine)}`;
+  if (!peers.length) return `${head}. No other ${e.country} Sales person has NR history covering their first ${n} month${n === 1 ? '' : 's'} yet.`;
+  return `${head}. Same-country (${e.country}) peers at the same point: ${peers.map((x) => `${x.name} (joined ${x.join}${x.gone ? ', left' : ''}) ${L(x.total)}`).join('; ')}`;
 }
 const upMonths = (T) => [1, 2].map((k) => MON_TITLE[(dateIdx(T) + k) % 12]).join(' + ');
 
@@ -156,33 +207,41 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   const monitor = new Date(dojDate); monitor.setMonth(monitor.getMonth() + 1); // training month is not scored
   if (T < monitor) return { noScore: true };
   const firstMonthIdx = dateIdx(monitor);
-  // Trainers: every signal counted from the end of the training month up to T (all-time, as the 5 Nov Trainer report did);
-  // Sales: the last 90 days.
-  const since = new Date(Math.max(T.getTime() - 91 * DAY, monitor.getTime()));
+  // Every deduction (and credit) lapses after 4 weeks, for Sales and Trainers alike: event signals (negative audit, negative delivery
+  // feedback, manager feedback, HR incidents, ...) count only if they fall in the last 28 days; the week-based ones (missed weekly email,
+  // weekly response quality) count only the current ISO week + the 3 before it, so a week missed 5 weeks back no longer counts.
+  const since = new Date(Math.max(T.getTime() - 28 * DAY, monitor.getTime()));
+  const wkSince = (() => { const m = new Date(T.getFullYear(), T.getMonth(), T.getDate()); m.setDate(m.getDate() - ((m.getDay() + 6) % 7) - 21); return new Date(Math.max(m.getTime(), monitor.getTime())); })();
   const parts = [];
-  const add = (label, pts, extra) => { if (pts) parts.push({ label, pts, ...extra }); };
+  const add = (label, pts, extra) => { if (pts || extra?.hard) parts.push({ label, pts, ...extra }); };
   // Trainers: the dashboard's all-time signals as they stood at T (no window); Sales: the 90-day window.
-  const sigs = computeSignalReport(e, { since, until: T }).filter((s) => s.status === 'fired');
+  const WEEKLY = new Set(['Weekly progress email not received', 'Weekly response quality (AI rating)']);
+  // Every dashboard parameter that applies to this person (fired or not), so the breakdown can show what was checked and scored 0.
+  const allSigs = [...computeSignalReport(e, { since, until: T }).filter((s) => !WEEKLY.has(s.label)), ...computeSignalReport(e, { since: wkSince, until: T }).filter((s) => WEEKLY.has(s.label))];
+  const sigs = allSigs.filter((s) => s.status === 'fired');
+  const scoredLabels = new Set();
   const last = dateIdx(T) - 1; // last completed month
   const extras = {};
+  const checked = [];
 
   // --- new signals first (they lead the reasons) ---
   if (team === 'Trainer') {
     const tenMo = (T - dojDate) / DAY / 30.4; // months since joining at T: a new joiner is not expected to be highly utilised
     const u = (e.utilMonthlyDetails || []).map((d) => ({ i: keyIdx(d.month), v: Number(d.util) })).filter((d) => d.i != null && d.i <= last && d.i >= Math.max(last - 2, dateIdx(dojDate)) && Number.isFinite(d.v));
+    if (!u.length) checked.push('Utilization (3-mo avg): no data on file');
     if (u.length) {
       const avg = u.reduce((s, d) => s + d.v, 0) / u.length;
       extras.util3 = r1(avg);
       const uPts = tenMo < 2 ? 0 : tenMo < 6 ? (avg < 15 ? -6 : avg < 25 ? -3 : 0) : (avg < 30 ? -6 : avg < 40 ? -3 : 0);
       const uRule = tenMo < 2 ? 'first 2 months: not penalised' : tenMo < 6 ? '2–6 months: under 15% = −6, 15–25% = −3' : 'under 30% = −6, 30–40% = −3';
-      add(`Utilization ${Math.round(avg)}% (3-mo avg)`, uPts, { data: `${u.map((d) => `${MON_TITLE[d.i % 12]} ${r1(d.v)}%`).join(', ')} → average ${r1(avg)}% (${uRule})` });
+      add(`Utilization ${Math.round(avg)}% (3-mo avg)`, uPts, { hard: true, data: `${u.map((d) => `${MON_TITLE[d.i % 12]} ${r1(d.v)}%`).join(', ')} → average ${r1(avg)}% (${uRule})` });
     }
     // No SC utilization in the last completed month (assignment counts are not used: an assignment can be 4 hours or a week).
     const lm = (e.utilMonthlyDetails || []).find((d) => keyIdx(d.month) === last);
     if (lm && lm.scUtil != null && Number.isFinite(Number(lm.scUtil)) && last >= firstMonthIdx && tenMo >= 2) {
       const sc = Number(lm.scUtil);
       extras.scUtilLast = r1(sc);
-      add('No SC utilization in the last month', sc <= 0 ? -3 : 0, { data: `${MON_TITLE[last % 12]} SC utilization ${r1(sc)}% (0% = −3; not applied in the first 2 months)` });
+      add(sc <= 0 ? `No SC utilization in ${MON_TITLE[last % 12]} (0%)` : `SC utilization in ${MON_TITLE[last % 12]} ${r1(sc)}%`, sc <= 0 ? -3 : 0, { hard: true, data: `${MON_TITLE[last % 12]} SC utilization ${r1(sc)}% (0% = −3; not applied in the first 2 months)` });
     }
   }
 
@@ -203,14 +262,29 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
       if (L === 'Negative feedback on delivery') pts = -2 * (s.count || 1);
       if (L === 'Manager feedback below average (last feedback)') pts = -2;
     }
-    add(DISPLAY[L] || L, pts, { data: sigData(e, s, since) });
+    if (pts) scoredLabels.add(L);
+    add(DISPLAY[L] || L, pts, { data: sigData(e, s, WEEKLY.has(L) ? wkSince : since) });
+  }
+  // Parameters checked that add no points: clear, no data, not tracked, or not weighted in this report.
+  for (const s of allSigs) {
+    if (scoredLabels.has(s.label)) continue;
+    const name = DISPLAY[s.label] || s.label;
+    const detail = s.detail ? ` — ${s.detail}` : '';
+    const zeroWeight = (team === 'Sales' && ['Tech calls', 'Tech calls < 1 per week', 'External meetings < 1 per week'].includes(s.label)) || (team === 'Trainer' && ['Tech calls converted', 'Polls participated', 'Skills count < weeks since joining', 'HR incidents (positive)', 'Zero assignments since joining, including future'].includes(s.label));
+    const text = s.status === 'fired' ? (zeroWeight ? `${name}: not scored in this report (weight 0)${detail}` : `${name}: 0 pts${detail}`)
+      : s.status === 'clear' ? `${name}: 0 pts, not triggered${detail}`
+      : s.status === 'no-data' ? `${name}: no data on file`
+      : s.status === 'not-tracked' ? `${name}: not tracked yet`
+      : `${name}: not dated, not scored`;
+    checked.push(text);
   }
 
   if (team === 'Sales') {
-    // Negative HR incidents in the window: −2 each, capped −4
+    // Negative HR incidents in the last 4 weeks: −2 each, capped −4
     const negList = (e.shoddyNegDetails || []).filter((x) => { const d = parseDate(x.reportedDate); return d && d >= since && d <= T; });
     const neg = negList.length;
-    add('Negative HR incidents (90 days)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
+    if (!neg) checked.push('Negative HR incidents (4 weeks): 0 pts, none');
+    add('Negative HR incidents (4 weeks)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
     // SCs per 30 days (needs ≥ 3 weeks of monitoring; a shorter window is scaled to 30 days)
     const scFrom = new Date(Math.max(T.getTime() - 30 * DAY, monitor.getTime()));
     const scDays = Math.round((T - scFrom) / DAY);
@@ -219,24 +293,23 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
       const scList = (e.scDetails || []).map((x) => parseDate(x.createdOn)).filter((d) => d && d > scFrom && d <= T).sort((a, b) => b - a);
       const n = scList.length;
       const per30 = n * 30 / scDays;
-      extras.sc30 = r1(per30);
+      extras.sc30 = scDays >= 30 ? n : r1(per30); // the actual count in the last 30 days (scaled only for people monitored for under 30 days)
       const tenured = (T - dojDate) / DAY / 30.4 >= 6;
       if (variant === 'old_sc') scPts = per30 < 3 ? -6 : per30 < 8 ? -3 : 0;
       else scPts = per30 < 2 ? -6 : (tenured && per30 < 4) ? -3 : 0; // under 2 = -6; under 4 = -3 only beyond the first 6 months
-      parts.push({ label: `SCs ${r1(per30)} per 30 days`, pts: scPts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}${n ? ': ' + scList.map(dmy).join(', ') : ''} (under 2 = −6; under 4 = −3 for people past 6 months; otherwise 0)` });
+      parts.push({ label: scDays >= 30 ? `${n} SC${n === 1 ? '' : 's'} in the last 30 days` : `${n} SC${n === 1 ? '' : 's'} in ${scDays} days (≈ ${r1(per30)} per 30 days)`, pts: scPts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}${n ? ': ' + scList.map(dmy).join(', ') : ''} (under 2 = −6; under 4 = −3 for people past 6 months; otherwise 0)` });
     }
-    // True NR, this month + the 2 before (HR's rule), average in ₹L
-    const t = (e.trueNrDetails || []).map((d) => ({ i: keyIdx(d.month), v: Number(d.trueNr) })).filter((d) => d.i != null && (VN ? d.i <= last && d.i >= Math.max(last - 2, firstMonthIdx) : d.i <= last + 1 && d.i >= Math.max(last - 1, firstMonthIdx)) && Number.isFinite(d.v));
+    // True NR over the last 60 days only (older months lapse), as an average ₹L per month
+    const nrFrom = new Date(Math.max(T.getTime() - 60 * DAY, monitor.getTime()));
+    const t = trueNrLast60(e, T, nrFrom);
     let tPts = 0;
-    if (t.length) {
-      const avgL = t.reduce((s, d) => s + d.v, 0) / t.length / 1e5;
+    if (t.avgL != null) {
+      const avgL = t.avgL;
       extras.tnrAvgL = r1(avgL);
-      tPts = avgL < 0 ? -6 : avgL < 5 ? -3 : 0;
+      extras.tnr60L = r1(t.total / 1e5);
       const joiner = (T - dojDate) / DAY / 30.4 < 6; // first 6 months from joining: graded bands, low-but-positive NR is normal
-      if (joiner && variant !== 'old_nr') tPts = avgL < 0 ? -6 : avgL < 3 ? -3 : 0;
-      if (variant === 'joiner' && tPts === -3 && (T - dojDate) / DAY / 30.4 < 6) tPts = 0; // candidate: first 6 months, only a negative average is penalised
-      if (VN) { const lastM = t.find((d) => d.i === last); if (lastM && lastM.v >= 5e5) tPts = 0; } // trend credit: last completed month at least ₹5 L
-      parts.push({ label: `True NR avg ₹${r1(avgL)} L`, pts: tPts, tnr: true, data: `${t.map((d) => `${MON_TITLE[d.i % 12]} ₹${r1(d.v / 1e5)} L`).join(', ')} → average ₹${r1(avgL)} L (current month counts; ${joiner ? 'joiner, first 6 months: negative = −6, under ₹3 L = −3' : 'negative = −6, under ₹5 L = −3'})` });
+      tPts = avgL < 0 ? -6 : avgL < (joiner ? 3 : 5) ? -3 : 0;
+      parts.push({ label: `True NR last 60 days ₹${r1(t.total / 1e5)} L (₹${r1(avgL)} L a month)`, pts: tPts, tnr: true, data: `${t.items.map((d) => `${MON_TITLE[d.i % 12]} ₹${r1(d.v / 1e5)} L${d.frac < 1 ? ` (${Math.round(d.frac * 100)}% of the month in the window)` : ''}`).join(', ')} → ₹${r1(t.total / 1e5)} L over ${Math.round(t.days)} days = ₹${r1(avgL)} L a month (${joiner ? 'joiner, first 6 months: negative = −6, under ₹3 L = −3' : 'negative = −6, under ₹5 L = −3'})` });
     }
     // True NR direction (display only, not scored): last completed month vs the one before, with the current month so far for context.
     {
@@ -249,28 +322,35 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
         extras.nrTrend = `${lbl}: ${L(a)} → ${L(b)}${c ? ` (${L(c)} so far)` : ''}`;
       }
     }
-    // NR outlook: Koenig's True NR for the next 2 months (straight from the API) ≥ ₹2 L → True NR and SC points dropped, level at most Watch
-    if (isToday) {
-      const booked = upcomingTrueNr(e, T);
-      extras.bookedL = r1(booked / 1e5);
-      extras.outlook = booked >= 2e5 ? 'On track' : 'Behind';
-      if (extras.outlook === 'On track') for (let i = parts.length - 1; i >= 0; i--) if (parts[i].sc || parts[i].tnr) parts.splice(i, 1);
-    }
+    // True NR already booked for the next 2 months (straight from the API): shown for context only. It no longer removes any points.
+    if (isToday) extras.bookedL = r1(upcomingTrueNr(e, T) / 1e5);
   }
-  // Strong achievers (75%+ of target at any point this quarter and last quarter): the hard signals (SCs, True NR) are set aside,
+  // Target achievers (70%+ of this quarter's target): level is forced to OK in levelFor; the real score and breakdown stay visible.
   // so only the soft factors (check-ins, manager feedback, HR incidents, ...) can put them on Watch.
   const sa = team === 'Sales' && isToday ? strongAchiever(e, T) : null;
-  if (sa) for (let i = parts.length - 1; i >= 0; i--) if (parts[i].sc || parts[i].tnr) parts.splice(i, 1);
+  if (team === 'Sales' && isToday) { const ts = targetStatus(e, T); extras.targetStatus = ts ? ts.text : 'No quarter target on file'; if (extras.tnr60L != null) extras.nrStatus = `True NR last 60 days ₹${extras.tnr60L} L (₹${extras.tnrAvgL} L a month)`; }
+  // Hard performance factors (Sales: True NR and SCs; Trainers: utilization and SC utilization) cannot be rectified by soft factors:
+  // while the hard factors add up to a deficit, positive points from the soft ones (check-in ratings, positive incidents, ideas, F2F, ...)
+  // are set aside and not counted. They are still listed in the breakdown so nobody has to wonder where a point went.
+  const isHard = (p) => !!(p.sc || p.tnr || p.hard);
+  const hardTotal = parts.filter(isHard).reduce((t, p) => t + p.pts, 0);
+  const setAside = hardTotal < 0 ? parts.filter((p) => !isHard(p) && p.pts > 0) : [];
+  const counted = parts.filter((p) => !setAside.includes(p));
+  const display = [...counted, ...setAside.map((p) => ({ ...p, setAside: true }))];
+  extras.hardTotal = r1(hardTotal);
+  parts.length = 0; parts.push(...counted);
   const clean = parts.filter((p) => p.pts);
   const wi = r1(clean.reduce((s, p) => s + p.pts, 0) + 0);
-  if (sa) extras.targetNote = sa.note;
+  if (sa) { extras.targetNote = sa.note; extras.targetPct = sa.curPct; }
   const wiNoEmail = r1(clean.filter((p) => p.label !== (DISPLAY['Weekly progress email not received'] || 'Weekly progress email not received')).reduce((s, p) => s + p.pts, 0));
-  return { noScore: false, wi, wiNoEmail, emailSoft: team === 'Trainer', parts: clean, extras, capWatch: team === 'Sales' && isToday && (extras.outlook === 'On track' || !!sa) };
+  return { noScore: false, checked, wi, wiNoEmail, emailSoft: team === 'Trainer', parts: clean, display, hardNeg: hardTotal < 0, extras, achieved: !!sa };
 }
 function levelFor(team, sc) {
   if (!sc || sc.noScore) return 'No score';
+  if (sc.achieved) return 'OK'; // 70%+ of the quarter target reached
   let lv = levelOf(team, sc.wi);
-  if (sc.capWatch && lv === 'High concern') lv = 'Watch';
+  // Sales: a deficit on the hard factors (True NR / SCs) is never "OK", whatever the soft factors say.
+  if (team === 'Sales' && sc.hardNeg && lv === 'OK') lv = 'Watch';
   // Trainers: missed weekly emails are a soft signal — they count in full, but cannot by themselves make someone High concern.
   if (sc.emailSoft && lv === 'High concern' && levelOf(team, sc.wiNoEmail) !== 'High concern') lv = 'Watch';
   return lv;
@@ -287,6 +367,14 @@ function trendOf(p) {
   return d <= -3 ? `Worsening (${arrow})` : d >= 3 ? `Improving (${arrow})` : `Steady (${arrow})`;
 }
 const dataText = (sc) => (sc && !sc.noScore ? sc.parts.filter((p) => p.pts < 0 && p.data).map((p) => `${p.label}: ${p.data}`).join(' | ') : '');
+// Full score breakdown for any level: the total, then every point behind it (negatives first); credits set aside by the hard-factor rule are marked.
+const breakdownText = (sc) => {
+  if (!sc || sc.noScore) return '';
+  const rows = (sc.display || []).slice().sort((a, b) => (a.setAside ? 1 : 0) - (b.setAside ? 1 : 0) || a.pts - b.pts);
+  const items = rows.map((p) => (p.setAside ? `${p.label} (${fmtPts(p.pts)}) — set aside, not counted (the hard factors are negative)` : `${p.label} (${p.pts ? fmtPts(p.pts) : '0 pts'})`));
+  const chk = (sc.checked || []).length ? ` | Also checked, no points: ${sc.checked.join('; ')}` : '';
+  return `Total ${fmtPts(sc.wi)}${items.length ? ' = ' + items.join('; ') : ' (no signals fired)'}${chk}${sc.achieved && sc.extras?.targetNote ? ` | ${sc.extras.targetNote}` : ''}`;
+};
 const reasonText = (sc) => (sc && !sc.noScore ? sc.parts.filter((p) => p.pts < 0).sort((a, b) => 0).map((p) => `${p.label} (${fmtPts(p.pts)})`).join('; ') : '');
 
 // ---------- evidence bullets (what the PA Algo fired on) ----------
@@ -318,8 +406,10 @@ function evidenceText(e, algo) {
 }
 
 // ---------- pools ----------
-const isAsm = (e) => e.designation === 'Assistant Sales Manager' || (e.quarterTargets || []).some((t) => t.type === 'ASM');
-const isAtm = (e) => e.designation === 'Assistant Technical Manager';
+// Koenig's designations can carry trailing spaces ("Assistant Technical Manager "), so compare trimmed and case-insensitive.
+const desig = (e) => String(e.designation || '').trim().toLowerCase();
+const isAsm = (e) => desig(e) === 'assistant sales manager' || (e.quarterTargets || []).some((t) => t.type === 'ASM');
+const isAtm = (e) => desig(e) === 'assistant technical manager';
 const TIER = { [TRAINER_SALARY_TIERS.UNDER_125K]: 'Under ₹1.25 L', [TRAINER_SALARY_TIERS.BETWEEN_125K_200K]: '₹1.25–2 L', [TRAINER_SALARY_TIERS.OVER_200K]: 'Over ₹2 L' };
 
 function utilByMonth(e, idx) {
@@ -336,12 +426,14 @@ export async function buildReportData({ now = new Date(), employees, excludeIds 
   const out = {};
   for (const team of ['Trainer', 'Sales']) {
     const algoKey = team === 'Trainer' ? 'trainerPaAlgo' : 'salesPaAlgo';
-    const pool = all.filter((e) => e.team === team && (team === 'Trainer' ? !isAtm(e) : !isAsm(e)) && e[algoKey] && !ML.has(e.id) && e.active !== false && (team === 'Sales' || !e.resignedOn));
+    const pool = all.filter((e) => e.team === team && (team === 'Trainer' ? !isAtm(e) : !isAsm(e)) && e[algoKey] && !ML.has(e.id) && e.active !== false && !e.resignedOn);
     const people = pool.map((e) => {
       const onStatus = runningPaPip(e, todayIso); // 'PA Issued' | 'PIP Issued' | null — running today
       const sc = suggestedScore(e, T, { isToday: true });
       const sc30 = suggestedScore(e, T30, { isToday: false });
-      return { e, algo: e[algoKey], onStatus, sc, level: levelFor(team, sc), sc30, level30: sc30.noScore ? 'No score' : levelFor(team, sc30) };
+      const level = levelFor(team, sc);
+      const peerNote = team === 'Sales' && (level === 'Watch' || level === 'High concern') ? peerNrNote(e, all, now) : null;
+      return { e, algo: e[algoKey], onStatus, sc, level, peerNote, sc30, level30: sc30.noScore ? 'No score' : levelFor(team, sc30) };
     });
     const fired = people.filter((p) => p.algo.status === 'fired').sort((a, b) => (a.onStatus ? 1 : 0) - (b.onStatus ? 1 : 0) || a.e.name.localeCompare(b.e.name));
     const notOn = people.filter((p) => !p.onStatus && !p.sc.noScore).sort((a, b) => a.sc.wi - b.sc.wi);
@@ -359,9 +451,13 @@ const cell = (v, extra = '') => `<td style="${TD}${extra}">${v}</td>`;
 const levelCell = (p) => {
   const lv = p.level;
   const base = LEVEL_FILL[lv] ? `;background:#${LEVEL_FILL[lv]}` : '';
-  const why = (lv === 'High concern' || lv === 'Watch') ? `<div style="font-size:11px;color:#444;margin-top:3px">${esc(reasonText(p.sc))}</div>` : '';
-  return cell(`<b>${esc(lv)}</b>${why}`, base);
+  const why = p.sc && !p.sc.noScore ? `<div style="font-size:11px;color:#444;margin-top:3px">${esc(breakdownText(p.sc))}</div>` : '';
+  const peer = p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : '';
+  const okInfo = p.sc?.extras?.targetStatus ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>NR status:</b> ${esc(p.sc.extras.nrStatus || 'no True NR data')}<br/><b>Target status:</b> ${esc(p.sc.extras.targetStatus)}</div>` : '';
+  return cell(`<b>${esc(lv)}</b>${why}${peer}${okInfo}`, base);
 };
+// The dashboard's own (complete) Worry Index for the person: every signal, all time. Null when the dashboard does not score them.
+const completeWi = (p) => (p.e.score == null ? '—' : r1(p.e.score));
 const rowFill = (p) => (p.onStatus ? `;background:#${STATUS_FILL[p.onStatus]}` : '');
 const nl = (s) => esc(s).replace(/\n/g, '<br/>');
 
@@ -378,7 +474,7 @@ function trainerPart1Rows(data, now) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const curUtil = utilByMonth(e, cur.idx);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${levelCell({ ...p })}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${c(p.sc.noScore ? '' : p.sc.wi)}${c(completeWi(p))}${levelCell({ ...p })}</tr>`;
   });
 }
 function mainLast60(e, now) {
@@ -391,7 +487,7 @@ function trainerPart2Rows(list, data, label30) {
     const e = p.e;
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(reasonText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(breakdownText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
@@ -401,13 +497,13 @@ function salesPart1Rows(data) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const m = salesFacts(e, data.now);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${levelCell(p)}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(p.sc.noScore ? '' : p.sc.wi)}${c(completeWi(p))}${levelCell(p)}</tr>`;
   });
 }
 function salesFacts(e, now) {
   const scDates = (e.scDetails || []).map((s) => parseDate(s.createdOn)).filter(Boolean).sort((a, b) => b - a);
   const i = dateIdx(now);
-  const tnr = (e.trueNrDetails || []).map((d) => ({ i: keyIdx(d.month), v: Number(d.trueNr) })).filter((d) => d.i != null && d.i <= i && d.i >= i - 2 && Number.isFinite(d.v));
+  const tnr = trueNrLast60(e, now, new Date(now.getTime() - 60 * DAY)).items;
   return {
     sc30: scDates.filter((d) => now - d <= 30 * DAY).length,
     lastSc: scDates[0] ? istDateString(scDates[0]) : 'None on file',
@@ -422,12 +518,12 @@ function salesPart2Rows(list, data) {
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
     const x = p.sc.extras || {};
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c([x.outlook, x.targetNote].filter(Boolean).join(' · '))}${c(reasonText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c(x.targetStatus || '')}${cell(esc(breakdownText(p.sc) || '—') + (p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : ''))}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
 function legend(team) {
-  return `<p>Rows highlighted <span style="background:#FFD966;padding:1px 6px">yellow</span> are on a <b>PA</b> and <span style="background:#F4B183;padding:1px 6px">orange</span> on a <b>PIP</b> that is running today (today falls between its issue date and review-by date). Rows without a highlight have no PA/PIP running.</p>`;
+  return `<p>Rows highlighted <span style="background:#FFD966;padding:1px 6px">yellow</span> are on a <b>PA</b> and <span style="background:#F4B183;padding:1px 6px">orange</span> on a <b>PIP</b> that is running today (today falls between its issue date and due date). Rows without a highlight have no PA/PIP running.</p>`;
 }
 
 export function buildTrainerEmail(data, { greeting = 'Hi team,' } = {}) {
@@ -442,10 +538,10 @@ export function buildTrainerEmail(data, { greeting = 'Hi team,' } = {}) {
   const html = `<div style="font-family:Segoe UI,Arial;font-size:13px"><p>${esc(greeting)}</p>`
     + `<p>Trainer report as of ${longDate(now)}. The full version (every trainer, every column) is attached.</p>`
     + `<h3 style="color:#3F4A8A">1. PA Algo firing today — ${t.fired.length} trainers (${onPa.length} on a running PA/PIP)</h3>${legend('Trainer')}`
-    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Level (suggested) — reason if High concern / Watch'], trainerPart1Rows(data, now))
+    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI (re-weighted)', 'Complete WI (dashboard, all signals)', 'Level (suggested) — total score and breakdown'], trainerPart1Rows(data, now))
     + `<h3 style="color:#3F4A8A">2. Prediction — trainers not on a running PA/PIP</h3>`
     + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Trainer Worry Index; High concern = −9 or below, Watch = −4 to −9. Utilization is judged by tenure: under 2 months is not penalised, 2–6 months uses lower bars, 6 months and over uses the standard bars (see section 3). Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): 35% of the cases that got a PA/PIP were on High concern or Watch, against 15% of those that did not. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.${lowUtilOk.length ? ` Caution: ${lowUtilOk.length} trainer${lowUtilOk.length === 1 ? '' : 's'} with utilization under 30% still score OK because skills / exam / course-marking points outweigh it (${lowUtilOk.map((p) => esc(p.e.name)).join(', ')}).` : ''}</p>`
-    + table(['Employee', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Main reasons today'], trainerPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
+    + table(['Employee', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Score breakdown today (total = points)'], trainerPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
     + trainerWeightsSection()
     + `<p style="color:#666;font-size:11px">Generated from the EI dashboard data. Assistant Technical Managers, trainers on maternity leave and resigned trainers are excluded.</p></div>`;
   return { subject, html };
@@ -462,35 +558,36 @@ const TRAINER_WEIGHT_ROWS = [
     ['No SC utilization in the last completed month (replaces the main-trainer count and zero-assignments points)', 'zero assignments −1', '0% SC utilization = −3 (not in the first 2 months)'],
     ['Marking course in-house', '+0.5 each', 'capped at +5 in total'],
     ['Skills count below weeks since joining; positive HR incidents', '−0.5 / +3', 'not counted'],
+    ['Leave taken — approved working days of leave per 30 days (maternity/paternity and medical leave over 7 days not counted)', '3–4 days −0.5 · 5–7 −1 · 8–10 −2 · 11+ −3', 'same'],
     ['Tech calls converted; polls participated', '+5 / +0.1', '0'],
     ['Other positives: TBTs requested +1, applied for KGT +1, ideas for improvement +1, F2F attended +1, F2F presenter +0.5; low RMS activity and no emails sent 0 to −2 each', 'as listed', 'same'],
 ];
 function trainerWeightsSection() {
   const rows = TRAINER_WEIGHT_ROWS;  const body = rows.map((r) => `<tr>${cell(esc(r[0]))}${cell(esc(r[1]))}${cell(esc(r[2]))}</tr>`).join('');
   return `<h3 style="color:#3F4A8A">3. Weights behind the suggested score</h3>`
-    + `<p>Suggested score = the sum of the points below for each trainer, counted from the end of their first (training) month. Level: High concern = −9 or below, Watch = −9 to −4, OK = above −4. New joiners are not expected to be highly utilised, so utilization is judged by tenure (tenure is shown in the prediction table).</p>`
+    + `<p>Suggested score = the sum of the points below for each trainer, counted from the end of their first (training) month. While utilization or SC utilization adds up to a deficit, positive points from soft factors (weekly check-in ratings, course marking, ideas, F2F, ...) are set aside and not counted; they are still listed in each person's breakdown. Every deduction lapses after 4 weeks: negative feedback, manager feedback, HR incidents and similar events count only if they fall in the last 28 days, and a weekly email missed more than 4 weeks ago no longer counts. Level: High concern = −9 or below, Watch = −9 to −4, OK = above −4. New joiners are not expected to be highly utilised, so utilization is judged by tenure (tenure is shown in the prediction table).</p>`
     + table(['Signal', 'Dashboard weight', 'Suggested weight used here'], [body]);
 }
 
 // The weights behind the Sales suggested score, for the end of the email: dashboard weight vs the weight used here.
 function salesWeightsSection() {
   const rows = [
-    ['Weekly response quality (AI rating of each weekly check-in, last 90 days)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
-    ['Weekly progress email not received', '−2 each', '−2 each, max −6'],
+    ['Weekly response quality (AI rating of each weekly check-in, last 4 weeks)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
+    ['Weekly progress email not received (last 4 weeks only)', '−2 each', '−2 each, max −6'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
-    ['Negative enquiry audit', '−5 each', '−5 each, max −10'],
-    ['Negative HR incidents (last 90 days)', 'not scored', '−2 each, max −4'],
-    ['SCs per 30 days', 'not scored', 'Under 2 = −6; under 4 = −3 (only past 6 months from joining); otherwise 0'],
-    ['True NR, average of this month + the 2 before', 'not scored', 'Past 6 months: below ₹0 = −6, below ₹5 L = −3. First 6 months: below ₹0 = −6, below ₹3 L = −3. Otherwise 0'],
+    ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
+    ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],
+    ['SCs in the last 30 days', 'not scored', 'Under 2 = −6; under 4 = −3 (only past 6 months from joining); otherwise 0'],
+    ['True NR of the last 60 days, as a monthly average (older months lapse)', 'not scored', 'Past 6 months: below ₹0 = −6, below ₹5 L = −3. First 6 months: below ₹0 = −6, below ₹3 L = −3. Otherwise 0'],
     ['Positive signals: HR incidents (positive) +3, Ideas for improvement +1, Applied for KGT +1, F2F attended +1, F2F presenter +0.5', 'as listed', 'same'],
     ['Low RMS activity; no emails sent', '0 to −2 each', 'same'],
     ['Tech calls, tech calls under 1 a week, external meetings under 1 a week', '+1 / −0.5 / −5', '0 (on hold)'],
   ];
   const body = rows.map((r) => `<tr>${cell(esc(r[0]))}${cell(esc(r[1]))}${cell(esc(r[2]))}</tr>`).join('');
   return `<h3 style="color:#3F4A8A">3. Weights behind the suggested score</h3>`
-    + `<p>Suggested score = the sum of the points below, counted from the end of each person's first (training) month, over the last 90 days unless stated. Level: High concern = −9 or below, Watch = −9 to −6, OK = above −6.</p>`
+    + `<p>Suggested score = the sum of the points below, counted from the end of each person's first (training) month, over the last 4 weeks unless stated; every deduction lapses after 4 weeks (a weekly email missed 5 weeks ago or an audit older than 4 weeks no longer counts). Level: High concern = −9 or below, Watch = −9 to −6, OK = above −6.</p>`
     + table(['Signal', 'Dashboard weight', 'Suggested weight used here'], [body])
-    + `<p>Two overrides: (1) True NR booked for the next 2 months of ₹2 L or more (from the Koenig API) = "On track": the True NR and SC points are dropped and the level is at most Watch. (2) Reached 75% of the quarter target at any point of the running quarter and 75% or more in the last quarter: the SC and True NR points are set aside and the level is at most Watch.</p>`;
+    + `<p><b>Hard factors come first.</b> True NR and SCs are the factors that matter most: while they add up to a deficit, positive points from soft factors (weekly check-in ratings, positive HR incidents, ideas, F2F, ...) are set aside and not counted, and the level can never be OK. The set-aside credit is still listed in each person's breakdown.</p><p>One override: currently at 70% or more of the running quarter's target (Koenig True NR vs the CSM target): the level is OK whatever the other signals say. The real score and its breakdown are still shown.</p>`;
 }
 
 export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
@@ -503,10 +600,10 @@ export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
   const html = `<div style="font-family:Segoe UI,Arial;font-size:13px"><p>${esc(greeting)}</p>`
     + `<p>Sales report as of ${longDate(now)}. The full version with every column is attached.</p>`
     + `<h3 style="color:#3F4A8A">1. PA Algo firing today — ${s.fired.length} salespeople (${onPa.length} on a running PA/PIP)</h3>${legend('Sales')}`
-    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 3 months ₹L', `True NR booked ${upMonths(now)} ₹L`, 'Level (suggested) — reason if High concern / Watch'], salesPart1Rows(data))
+    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${upMonths(now)} ₹L`, 'Suggested WI (re-weighted)', 'Complete WI (dashboard, all signals)', 'Level (suggested) — total score and breakdown'], salesPart1Rows(data))
     + `<h3 style="color:#3F4A8A">2. Prediction — salespeople not on a running PA/PIP</h3>`
-    + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Worry Index; High concern = −9 or below, Watch = −6 to −9. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone with ₹2 L or more of True NR booked for ${upMonths(now)} (from the Koenig API) is at most "Watch". Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.</p>`
-    + table(['Employee', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs per 30 days', 'True NR 3-mo avg ₹L', `True NR booked ${upMonths(now)} ₹L`, 'NR outlook', 'Main reasons today'], salesPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
+    + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Worry Index; High concern = −9 or below, Watch = −6 to −9. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone who has reached 70% or more of this quarter's target is OK. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.</p>`
+    + table(['Employee', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${upMonths(now)} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)'], salesPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
     + salesWeightsSection()
     + `<p style="color:#666;font-size:11px">True NR = NR net of salary and marketing cost. Generated from the EI dashboard data. Excluded from the lists: ASMs, salespeople on maternity leave and inactive employees.</p></div>`;
   return { subject, html };
@@ -551,7 +648,7 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
     }
   }
   const widths = Math.max(part1Heads.length, part2Heads.length);
-  ws.columns.forEach((col, i) => { col.width = [24, 10, 22, 18, 16, 60, 12, 12, 12, 14, 14, 40][i] || 16; });
+  ws.columns.forEach((col, i) => { col.width = [24, 10, 22, 18, 16, 60, 12, 12, 12, 14, 14, 14, 40][i] || 16; });
   for (let i = ws.columns.length; i < widths; i++) ws.getColumn(i + 1).width = 16;
   ws.getRow(1).alignment = { wrapText: false };
   return Buffer.from(await wb.xlsx.writeBuffer());
@@ -563,19 +660,19 @@ export async function buildTrainerWorkbook(data) {
   const p1 = t.fired.map((p) => {
     const e = p.e;
     const showReason = p.level === 'High concern' || p.level === 'Watch';
-    const levelText = showReason ? `${p.level} — ${reasonText(p.sc)}` : p.level;
-    return { values: [e.name, e.id, e.manager || '—', TIER[p.algo.tier] || p.algo.tier || '', p.algo.band, evidenceText(e, p.algo), ...m3.map((m) => utilByMonth(e, m.idx)), utilByMonth(e, cur.idx), p.sc.noScore ? '' : p.sc.wi, levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 12 };
+    const levelText = p.sc.noScore ? p.level : `${p.level} — ${breakdownText(p.sc)}`;
+    return { values: [e.name, e.id, e.manager || '—', TIER[p.algo.tier] || p.algo.tier || '', p.algo.band, evidenceText(e, p.algo), ...m3.map((m) => utilByMonth(e, m.idx)), utilByMonth(e, cur.idx), p.sc.noScore ? '' : p.sc.wi, completeWi(p), levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 13 };
   });
   const firedIds = new Set(t.fired.map((p) => p.e.id));
-  const p2 = t.notOn.map((p) => ({ values: [p.e.name, p.e.id, p.e.manager || '—', tenureText(p.e, now), p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), p.sc.extras?.util3 ?? '', reasonText(p.sc) || '—', firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 6 }));
+  const p2 = t.notOn.map((p) => ({ values: [p.e.name, p.e.id, p.e.manager || '—', tenureText(p.e, now), p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), p.sc.extras?.util3 ?? '', breakdownText(p.sc) || '—', firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 6 }));
   return workbook(
     `Trainers — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
     `Part 1: every active trainer the PA Algo fires for today (same rules as the dashboard's Trainer PA Algo screen; Assistant Technical Managers, maternity cases and resigned employees excluded), with the data behind it. Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: trainers NOT on a running PA/PIP, scored with the suggested Trainer Worry Index weights today and 30 days before (${d30}).`,
     '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
-    ['Employee', 'Emp ID', 'Manager', 'Salary tier', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI today', 'Level (suggested) — reason if High concern / Watch'],
+    ['Employee', 'Emp ID', 'Manager', 'Salary tier', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI today (re-weighted)', 'Complete WI today (dashboard, all signals)', 'Level (suggested) — total score and breakdown'],
     p1,
     'Utilization = SC + Non-SC hours as on the dashboard. Highlighted = PA/PIP running today. Current-month utilization counts hours already scheduled.',
-    ['Employee', 'Emp ID', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Main reasons today', 'Also on PA Algo today?'],
+    ['Employee', 'Emp ID', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
     p2,
     { title: `2. Prediction — trainers not on a running PA/PIP, suggested Worry Index`, text: 'Levels: High concern = −9 or below, Watch = −4 to −9, OK = above −4. Suggested Trainer weights: utilization over the last 3 completed months — 6 months and over: below 30% −6, 30–40% −3; 2–6 months: below 15% −6, 15–25% −3; first 2 months: not penalised; tech calls converted and polls 0; course marking capped at +5; negative delivery feedback −2 each; manager feedback below average −2; the rest as on the dashboard. Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): the suggested score had 35% of the cases that got a PA/PIP on High concern or Watch, against 15% of those that did not. Early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.' },
     { note: 'Suggested score = the sum of these points per trainer, counted from the end of the training month. Levels: High concern = −9 or below, Watch = −9 to −4, OK = above −4. Utilization is judged by tenure.', rows: TRAINER_WEIGHT_ROWS }
@@ -589,21 +686,21 @@ export async function buildSalesWorkbook(data) {
   const p1 = s.fired.map((p) => {
     const e = p.e; const m = salesFacts(e, now);
     const showReason = p.level === 'High concern' || p.level === 'Watch';
-    const levelText = showReason ? `${p.level} — ${reasonText(p.sc)}` : p.level;
-    return { values: [e.name, e.id, e.manager || '—', (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()), p.algo.band, evidenceText(e, p.algo), m.sc30, m.lastSc, m.tnr3, m.booked, p.sc.noScore ? '' : p.sc.wi, levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 12 };
+    const levelText = (p.sc.noScore ? p.level : `${p.level} — ${breakdownText(p.sc)}`) + (p.peerNote ? ` | Peers: ${p.peerNote}` : '') + (p.sc.extras?.targetStatus ? ` | NR status: ${p.sc.extras.nrStatus || 'no True NR data'} | Target status: ${p.sc.extras.targetStatus}` : '');
+    return { values: [e.name, e.id, e.manager || '—', (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()), p.algo.band, evidenceText(e, p.algo), m.sc30, m.lastSc, m.tnr3, m.booked, p.sc.noScore ? '' : p.sc.wi, completeWi(p), levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 13 };
   });
   const firedIds = new Set(s.fired.map((p) => p.e.id));
-  const p2 = s.notOn.map((p) => { const x = p.sc.extras || {}; return { values: [p.e.name, p.e.id, p.e.manager || '—', p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), x.sc30 ?? '', x.tnrAvgL ?? '', x.bookedL ?? '', [x.outlook, x.targetNote].filter(Boolean).join(' · '), reasonText(p.sc) || '—', firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 5 }; });
+  const p2 = s.notOn.map((p) => { const x = p.sc.extras || {}; return { values: [p.e.name, p.e.id, p.e.manager || '—', p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), x.sc30 ?? '', x.tnrAvgL ?? '', x.bookedL ?? '', x.targetStatus || '', (breakdownText(p.sc) || '—') + (p.peerNote ? ` | Peers: ${p.peerNote}` : ''), firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 5 }; });
   return workbook(
     `Sales — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
     `Part 1: every active salesperson the PA Algo fires for today (same list as the dashboard's Sales PA Algo screen: ASMs and maternity cases excluded), with the data behind it. Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: salespeople NOT on a running PA/PIP, scored with the suggested Worry Index weights today and 30 days before (${d30}). Quarter targets are not used.`,
     '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
-    ['Employee', 'Emp ID', 'Manager', 'Region', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 3 months ₹L', `True NR booked ${mUp} ₹L`, 'Suggested WI today', 'Level (suggested) — reason if High concern / Watch'],
+    ['Employee', 'Emp ID', 'Manager', 'Region', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${mUp} ₹L`, 'Suggested WI today (re-weighted)', 'Complete WI today (dashboard, all signals)', 'Level (suggested) — total score and breakdown'],
     p1,
     `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today.`,
-    ['Employee', 'Emp ID', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs per 30 days', 'True NR 3-mo avg ₹L', `True NR booked ${mUp} ₹L`, 'NR outlook', 'Main reasons today', 'Also on PA Algo today?'],
+    ['Employee', 'Emp ID', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
     p2,
-    { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone with ₹2 L or more of True NR booked for ${mUp} (from the Koenig API) is at most "Watch". This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
+    { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone who has reached 70% or more of this quarter's target is OK. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
   );
 }
 

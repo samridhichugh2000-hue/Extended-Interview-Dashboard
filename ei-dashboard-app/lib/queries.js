@@ -1,6 +1,7 @@
 import { getDb } from './db.js';
 import { VIDEO_MIN_ATTEND_SECONDS, videoWindowStart, videoMeetingQualifies } from './videoRules.js';
 import { isExcludedGraphMeeting } from './meetingFilters.js';
+import { countableScs } from './scFilter.js';
 import { computeSignalReport, computeWorryScore, trendNoteFor, isScoredEmployee } from './data.js';
 import { getIsoWeek, isWeekOver } from './weekUtils.js';
 import { getManagerEmail } from './managerDirectory.js';
@@ -121,8 +122,9 @@ export async function getEmployees() {
       lastWorkingDay: e.lwd || null,
       negAudits: e.neg_audits,
       auditRemarks: e.audit_remarks ? JSON.parse(e.audit_remarks) : [],
-      scRaised: e.sc_raised,
-      scDetails: e.sc_details ? JSON.parse(e.sc_details) : [],
+      // Cancelled and future-dated SCs never count (lib/scFilter.js); the stored sc_raised may still include them until the next SC sync.
+      scRaised: e.sc_details ? countableScs(JSON.parse(e.sc_details)).length : e.sc_raised,
+      scDetails: e.sc_details ? countableScs(JSON.parse(e.sc_details)) : [],
       examPass: e.exam_pass,
       examFail: e.exam_fail,
       examTotal: e.exam_total,
@@ -428,7 +430,7 @@ export async function getEmployeeDetails(id) {
   if (!e) return null;
   const parse = (v) => (v ? JSON.parse(v) : []);
   return {
-    scDetails: parse(e.sc_details),
+    scDetails: countableScs(parse(e.sc_details)),
     negFeedbackDetails: parse(e.neg_feedback_details),
     assignmentsDetails: parse(e.assignments_details),
     skillsDetails: parse(e.skills_details),

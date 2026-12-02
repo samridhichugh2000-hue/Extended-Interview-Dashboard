@@ -11,6 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 config({ path: path.join(__dirname, '..', '.env.local') });
 
 const { getScList } = await import('../lib/koenigScListApi.js');
+const { isCountableSc } = await import('../lib/scFilter.js');
 
 const db = createClient({
   url: process.env.TURSO_DATABASE_URL,
@@ -55,7 +56,7 @@ for (const emp of salesEmployees.rows) {
   const empCode = parseInt(emp.id.replace('EMP', ''), 10);
   const since = sinceDate(emp.tenure_days);
   const all = byEmpCode.get(empCode) || [];
-  const scs = all.filter((s) => new Date(s.createdOn) >= since).sort((a, b) => new Date(b.createdOn) - new Date(a.createdOn));
+  const scs = all.filter((s) => new Date(s.createdOn) >= since && isCountableSc(s)).sort((a, b) => new Date(b.createdOn) - new Date(a.createdOn));
   excludedPreJoin += all.length - scs.length;
   if (!scs.length) unmatched++;
 

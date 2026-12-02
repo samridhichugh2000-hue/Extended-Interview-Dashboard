@@ -6,6 +6,7 @@
 import { getDb } from './db.js';
 import { loadExcludedIds, removeEmployees, isBlueCollarDesignation } from './excludedEmployees.js';
 import { isExcludedGraphMeeting } from './meetingFilters.js';
+import { isCountableSc } from './scFilter.js';
 
 // Used by syncSc/syncAssignments/syncMgrFeedback — reconstructs an
 // employee's join date from tenure_days (for recycled-emp-code exclusion),
@@ -452,7 +453,7 @@ export async function syncSc() {
     const empCode = parseInt(emp.id.replace('EMP', ''), 10);
     const since = sinceDate(emp.tenure_days, 730);
     const all = byEmpCode.get(empCode) || [];
-    const scs = all.filter((s) => new Date(s.createdOn) >= since).sort((a, b) => new Date(b.createdOn) - new Date(a.createdOn));
+    const scs = all.filter((s) => new Date(s.createdOn) >= since && isCountableSc(s)).sort((a, b) => new Date(b.createdOn) - new Date(a.createdOn));
     if (!scs.length) { unmatched++; continue; }
 
     const details = scs.map((s) => ({ scId: s.scId, createdOn: s.createdOn, status: s.status, quotationStatus: s.quotationStatus }));
@@ -1625,7 +1626,12 @@ export async function syncUnrepliedEmails() {
   const db = getDb();
   const { getUnrepliedThreads } = await import('./graphUnreplied.js');
   const { saveUnreplied } = await import('./unrepliedStore.js');
-  const employees = (await db.execute("SELECT id, name, email FROM employees WHERE active = 1 AND email IS NOT NULL AND email != ''")).rows;
+  // UNREPLIED_SKIP_SYNCED_AFTER=<ISO time> resumes an interrupted run: mailboxes already synced after that time are left out.
+  const skipAfter = process.env.UNREPLIED_SKIP_SYNCED_AFTER || null;
+  const employees = (await db.execute({
+    sql: `SELECT id, name, email FROM employees WHERE active = 1 AND email IS NOT NULL AND email != ''${skipAfter ? ' AND (unreplied_synced_at IS NULL OR unreplied_synced_at < ?)' : ''}`,
+    args: skipAfter ? [skipAfter] : [],
+  })).rows;
 
   let done = 0, apiErrors = 0, noMailbox = 0, next = 0, judgeFailures = 0;
   async function worker() {

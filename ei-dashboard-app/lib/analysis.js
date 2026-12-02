@@ -207,7 +207,7 @@ export function latestPipEvent(e, type) {
     .map((p) => ({ date: displayDateToIso(p.issuedOn), reviewBy: p.reviewBy, isActive: p.isActive }))
     .filter((p) => p.date)
     .sort((a, b) => b.date.localeCompare(a.date));
-  return cases[0] ? { date: cases[0].date, label: cases[0].reviewBy ? `review by ${cases[0].reviewBy}` : '', isActive: cases[0].isActive, reviewByIso: displayDateToIso(cases[0].reviewBy) } : null;
+  return cases[0] ? { date: cases[0].date, label: cases[0].reviewBy ? `due ${cases[0].reviewBy}` : '', isActive: cases[0].isActive, reviewByIso: displayDateToIso(cases[0].reviewBy) } : null;
 }
 
 // Awards are for the quarter just ended and handed out after it, so the event

@@ -103,8 +103,18 @@ export async function meetingDays(fromIso) {
 // apikey 237). Half-days count as a working day, so only full-day or longer
 // approved leaves are returned. Returns a Set of YYYY-MM-DD.
 export async function approvedLeaveDays(empNumber, token) {
+  return (await approvedLeaveSplit(empNumber, token)).all;
+}
+
+// Same records, split in two: `all` is every approved full-day leave day (used to
+// leave those days out of the low-activity shares); `counted` is the subset that
+// counts towards the Trainer "Leave taken" Worry Index signal. Maternity/paternity
+// leave never counts, and neither does medical/sick leave that runs longer than
+// MEDICAL_LEAVE_EXEMPT_DAYS in one stretch — nobody is penalised for a long illness.
+export const MEDICAL_LEAVE_EXEMPT_DAYS = 7;
+export async function approvedLeaveSplit(empNumber, token) {
   const rows = await koenigCall(237, token, { emp_code: String(empNumber) });
-  const out = new Set();
+  const all = new Set(), counted = new Set();
   for (const r of rows) {
     if (r.leave_status !== 'Approved' || /half/i.test(r.leave_type || '') || /^(Work From Home|Travel|Conference|Out Of Office)$/i.test(r.leave_type || '')) continue;
     // Read the calendar date as UTC midnight: parsing the bare string as local time shifted every leave by a day.
@@ -112,12 +122,52 @@ export async function approvedLeaveDays(empNumber, token) {
     if (isNaN(a) || isNaN(b)) continue;
     const span = Math.round((b - a) / 864e5) + 1;
     if (span > 120) continue; // placeholder-style entries, not real leave
-    for (let k = 0; k < span; k++) out.add(new Date(a.getTime() + k * 864e5).toISOString().slice(0, 10));
+    const type = r.leave_type || '';
+    const exempt = /matern|patern/i.test(type) || (/medical|sick/i.test(type) && span > MEDICAL_LEAVE_EXEMPT_DAYS);
+    for (let k = 0; k < span; k++) {
+      const d = new Date(a.getTime() + k * 864e5).toISOString().slice(0, 10);
+      all.add(d);
+      if (!exempt) counted.add(d);
+    }
   }
-  return out;
+  return { all, counted };
 }
 
 export async function leaveToken(creds) { return koenigToken(creds.userName, creds.userPassword, creds.userRole); }
+
+// Fills in low_activity_meta.leave / leaveCounted for employees whose meta has no
+// leaveCounted yet (one Koenig leave call each), without touching the day lists.
+// Trainer-only by default: that is who the "Leave taken" signal applies to.
+export async function refreshLeaveMeta({ creds, dry = false, teams = ['Trainer'] } = {}) {
+  const db = getDb();
+  const rows = (await db.execute('SELECT id, team, low_activity_meta FROM employees WHERE active = 1')).rows
+    .filter((r) => teams.includes(r.team))
+    .filter((r) => { try { const m = JSON.parse(r.low_activity_meta); return !Array.isArray(m?.leaveCounted); } catch { return true; } });
+  if (!rows.length) return { updated: 0, message: '' };
+  const allDays = workingDays(STORE_DAYS);
+  const windowStart = allDays[0], last = allDays[allDays.length - 1];
+  const lt = await leaveToken(creds.leave);
+  const inWin = (set) => [...set].filter((d) => d >= windowStart && d <= last && dayOfWeek(d) !== 0 && dayOfWeek(d) !== 6).sort();
+  let ix = 0, failed = 0;
+  const updates = [];
+  async function worker() {
+    while (ix < rows.length) {
+      const r = rows[ix++];
+      try {
+        let meta = {}; try { meta = JSON.parse(r.low_activity_meta) || {}; } catch { /* no meta yet */ }
+        const { all, counted } = await approvedLeaveSplit(Number(String(r.id).replace(/\D/g, '')), lt);
+        updates.push({ id: r.id, meta: { ...meta, leave: inWin(all), leaveCounted: inWin(counted) } });
+      } catch (err) { failed++; console.error(`Leave refresh failed for ${r.id}:`, err.message); }
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, worker));
+  if (!dry) {
+    for (let i = 0; i < updates.length; i += 100) {
+      await db.batch(updates.slice(i, i + 100).map((u) => ({ sql: 'UPDATE employees SET low_activity_meta = ? WHERE id = ?', args: [JSON.stringify(u.meta), u.id] })), 'write');
+    }
+  }
+  return { updated: updates.length, updates, message: `Leave days saved for ${updates.length} ${teams.join('/')} employees (${failed} failed).${dry ? ' Nothing written.' : ''}` };
+}
 
 // ---- Sync ------------------------------------------------------------------
 // Call records are only stored from this date (Microsoft keeps ~30 days, and
@@ -152,7 +202,11 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
   const syncedDays = rows.map((r) => (r.low_activity_synced_at ? istDay(new Date(r.low_activity_synced_at)) : null));
   const resumeAfter = !full && syncedDays.every(Boolean) ? syncedDays.sort()[0] : null;
   const days = resumeAfter ? allDays.filter((d) => d > resumeAfter) : allDays;
-  if (!days.length) return { message: 'Low-activity days already up to date.' };
+  if (!days.length) {
+    // No new days to score, but anyone whose meta predates the "Leave taken" signal still needs their counted-leave days.
+    const r = await refreshLeaveMeta({ creds, dry, teams: ['Trainer'] });
+    return { message: `Low-activity days already up to date.${r.updated ? ` ${r.message}` : ''}` };
+  }
   console.log(`Evaluating ${days.length} working days (${days[0]} to ${days[days.length - 1]})${dry ? ' — DRY RUN, nothing written' : ''}`);
 
   // RMS: one call per day, tallies kept (not rows); cached on disk if asked.
@@ -196,8 +250,10 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
         if (e.email && emailFromIso) {
           try { sent = await emailDaysSent(e.email, emailFromIso); } catch (err) { if (err.status === 404) noMailbox++; else throw err; }
         }
-        const leaveAll = await approvedLeaveDays(num(e.id), lt);
-        const leave = [...leaveAll].filter((d) => d >= windowStart && d <= last && dayOfWeek(d) !== 0 && dayOfWeek(d) !== 6).sort();
+        const { all: leaveAll, counted: leaveCountedAll } = await approvedLeaveSplit(num(e.id), lt);
+        const weekdaysInWindow = (set) => [...set].filter((d) => d >= windowStart && d <= last && dayOfWeek(d) !== 0 && dayOfWeek(d) !== 6).sort();
+        const leave = weekdaysInWindow(leaveAll);
+        const leaveCounted = weekdaysInWindow(leaveCountedAll);
         const doj = dojDay(e.doj);
         const mine = meet.get(e.id) || new Set();
         const keep = (stored) => (resumeAfter ? parse(stored).filter((d) => d >= windowStart && d <= resumeAfter) : []);
@@ -209,7 +265,7 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
           if (sent && d >= from.email && !sent.has(d)) { email.push(d); tot.email++; }
           if (d >= from.meeting && !mine.has(d)) { meeting.push(d); tot.meeting++; }
         }
-        updates.push({ id: e.id, rms, email: (sent || (resumeAfter && e.low_email_days)) ? email : null, meeting, meta: { from, leave } });
+        updates.push({ id: e.id, rms, email: (sent || (resumeAfter && e.low_email_days)) ? email : null, meeting, meta: { from, leave, leaveCounted } });
       } catch (err) { failed++; console.error(`Low-activity failed for ${e.id}:`, err.message); }
     }
   }

@@ -84,7 +84,7 @@ export function decorate(e) {
     // Only set when there's a genuinely active (not lapsed) PA/PIP window —
     // shown under the employee's name on PA Algo/Worry Index so it's clear
     // at a glance they're already under a real, ongoing case.
-    activePipRange: activeWindow ? `${activeWindow.type} active: ${activeWindow.issuedOn} – ${activeWindow.reviewBy}` : null,
+    activePipRange: activeWindow ? `${activeWindow.type} issued ${activeWindow.issuedOn} · due ${activeWindow.reviewBy}` : null,
   };
 }
 
@@ -396,6 +396,28 @@ function lowActivityPoints(e, since, until) {
 }
 const lowActivityDetail = (x) => (x && x.total ? `${x.flagged} of ${x.total} working days (${Math.round((x.flagged / x.total) * 100)}%)` : null);
 
+// ---- Trainer "Leave taken" ---------------------------------------------------
+// Approved full-day leave on working days in the window, from the same leave feed
+// as the low-activity signals (low_activity_meta.leaveCounted — maternity/paternity and
+// medical leave over a week are already left out). Points step with the number of days,
+// per 30 days: 3-4 = -0.5, 5-7 = -1, 8-10 = -2, 11+ = -3 (the cap). A longer window scales
+// the day thresholds (a 90-day window needs 3x the days for the same points); a window
+// shorter than 30 days, or no window, is judged on 30 days. Leave days after today don't count.
+const LEAVE_STEPS = [[11, -3], [8, -2], [5, -1], [3, -0.5]];
+function leaveTakenPoints(e, since, until) {
+  const list = e.lowActivityMeta?.leaveCounted;
+  if (!Array.isArray(list)) return { days: 0, pts: 0, windowDays: 0 };
+  const end = until && until < new Date() ? until : new Date();
+  const start = since || new Date(end.getTime() - 30 * 864e5);
+  const lo = ymd(start), hi = ymd(end);
+  const days = list.filter((d) => d >= lo && d <= hi).length;
+  const windowDays = Math.max(1, Math.round((end - start) / 864e5));
+  const scale = Math.max(1, windowDays / 30);
+  const norm = days / scale;
+  const step = LEAVE_STEPS.find(([min]) => norm >= min);
+  return { days, pts: step ? step[1] : 0, windowDays };
+}
+
 
 // Same "cumulative, not just current" rule as missedWeeksCount, restricted
 // to weeks whose date range (weekUtils.weekDateRange) falls at or after the
@@ -643,6 +665,12 @@ export const SIGNAL_DEFS = [
     hasData: (e) => Array.isArray(e.lowEmailDays),
     computeTotal: (e, since, until) => lowActivityPoints(e, since, until).email,
     detail: (e, since, until) => lowActivityDetail(lowActivityPoints(e, since, until).m) },
+  { label: 'Leave taken (approved working days)', teams: 'Trainer', pts: -3, live: true,
+    weightLabel: '0 to −3', weightNote: 'Approved leave working days per 30 days: 3–4 −0.5 · 5–7 −1 · 8–10 −2 · 11+ −3. Maternity/paternity and medical leave over 7 days are not counted. Longer windows scale the days.',
+    legendWeight: '0 to −3', legendBasis: 'approved leave working days per 30 days: 3–4 −0.5 · 5–7 −1 · 8–10 −2 · 11+ −3 (maternity and long medical leave not counted)',
+    hasData: (e) => Array.isArray(e.lowActivityMeta?.leaveCounted),
+    computeTotal: (e, since, until) => leaveTakenPoints(e, since, until).pts,
+    detail: (e, since, until) => { const x = leaveTakenPoints(e, since, until); return `${x.days} leave day${x.days === 1 ? '' : 's'} in the last ${x.windowDays} days`; } },
   { label: 'Days with no meeting attended', teams: 'All', pts: 0, live: true,
     weightLabel: 'shown only', weightNote: 'Working days with no Teams meeting (tracked from 20 Sep 2026). No points for now.',
     legendWeight: '0', legendBasis: 'shown only, no points (tracked from 20 Sep 2026)',
@@ -836,7 +864,7 @@ export const STACK = [
 export const TABLES = [
   { name: 'employees', note: 'Master record, status, DOJ, manager', color: '#A5A7FA' },
   { name: 'manager_feedback', note: 'd30 / d60 / d90 + AI quality', color: '#A5A7FA' },
-  { name: 'pip_status', note: 'PA or PIP, issued and end date', color: '#F87171' },
+  { name: 'pip_status', note: 'PA or PIP, issued and due date', color: '#F87171' },
   { name: 'hr_incidents', note: 'Positive and negative incidents', color: '#F59E0B' },
   { name: 'weekly_responses', note: 'New · questions, answers, AI rating', color: '#5EEAD4' },
   { name: 'trainer_assignments', note: 'Delivery and client feedback', color: '#D8B4FE' },

@@ -2912,7 +2912,7 @@ function PaPipProgressModal({ emp, p, onClose }) {
         <div style={{ padding: '18px 24px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <div className="disp" style={{ fontSize: 17, fontWeight: 600 }}>{emp.name} — since the {p.type}</div>
-            <div style={{ fontSize: 12, color: '#6E7488', marginTop: 3 }}>{p.type} issued {p.issuedLabel} · {p.daysSince} day{p.daysSince === 1 ? '' : 's'} ago{p.reviewBy ? ` · review by ${p.reviewBy}` : ''}</div>
+            <div style={{ fontSize: 12, color: '#6E7488', marginTop: 3 }}>{p.type} issued {p.issuedLabel} · {p.daysSince} day{p.daysSince === 1 ? '' : 's'} ago{p.reviewBy ? ` · due ${p.reviewBy}` : ''}</div>
           </div>
           <div onClick={onClose} style={{ cursor: 'pointer', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 8, width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#8A90A8', fontSize: 15 }}>×</div>
         </div>
@@ -3087,7 +3087,7 @@ function PaPipCases({ employees, filter, setFilter, setModal }) {
       <MissingFilterChips defs={missingDefs} active={missing} onToggle={toggleMissing} />
       <div style={{ ...card, overflow: 'hidden' }}>
         <div style={{ display: 'grid', gridTemplateColumns: trackCols, padding: '11px 18px', fontFamily: 'var(--font-ibm-plex-mono)', fontSize: 9.5, letterSpacing: '.09em', color: '#5C6178', textTransform: 'uppercase', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-          <span>Employee</span><span>Type</span><span>Issued</span><span>Review by</span>{!showAll && <span>Since issue</span>}<span>Worry parameters breached</span><span style={{ textAlign: 'right' }}>Score (3 mo)</span>
+          <span>Employee</span><span>Type</span><span>Issued</span><span>Due date</span>{!showAll && <span>Since issue</span>}<span>Worry parameters breached</span><span style={{ textAlign: 'right' }}>Score (3 mo)</span>
         </div>
         {rows.map((e) => (
           <div key={e.id} className="hoverrow" onClick={() => setModal(e)} style={{ display: 'grid', gridTemplateColumns: trackCols, padding: '14px 18px', alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.05)', cursor: 'pointer', fontSize: 13, ...e.rowStyle }}>
