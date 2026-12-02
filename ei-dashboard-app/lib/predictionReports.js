@@ -172,6 +172,13 @@ function trueNrLast60(e, T, from) {
 // same number of months since joining (joining month + the completed months after it), so a low figure can be read against how that country's ramp-up
 // really looks. Only for people still in their first year: for anyone longer in the job a "first months" comparison says nothing.
 // The comparison covers the months the API already has True NR for (it can lag the latest month); peers are judged on exactly the same months.
+// The people used as same-country peers (confirmed by HR 2026-12-03): only these overseas-market salespeople, by country. Anyone else in a country
+// (e.g. an India-based rep covering it) is not a peer. First names are matched against the start of the employee's name.
+const PEER_POOL = {
+  Canada: ['Faraz'], Australia: ['Chris', 'Mudit', 'Chandni'], 'New Zealand': ['Danish'], Malaysia: ['Vinay'],
+  'United States': ['Janet'], 'United Kingdom': ['Shkelzen', 'Ashna'],
+};
+const inPeerPool = (q) => (PEER_POOL[q.country] || []).some((f) => String(q.name || '').toLowerCase().startsWith(f.toLowerCase() + ' '));
 function peerNrNote(e, all, now) {
   const doj = parseDoj(e.doj);
   if (!doj || !e.country || e.country === 'India') return null;
@@ -188,18 +195,24 @@ function peerNrNote(e, all, now) {
   const sumFirst = (q, j) => { let t = 0; for (let k = 0; k < m; k++) t += tnr(q, j + k); return t; };
   const peers = [];
   for (const q of all) {
-    if (q.id === e.id || q.team !== 'Sales' || q.country !== e.country || isAsm(q)) continue;
+    if (q.id === e.id || q.team !== 'Sales' || q.country !== e.country || isAsm(q) || !inPeerPool(q)) continue;
     const qd = parseDoj(q.doj);
     if (!qd) continue;
     const j = dateIdx(new Date(qd + 'T12:00:00'));
-    if (j + m - 1 > last || covered(q, j, j + m - 1) < m) continue; // not enough months yet / no True NR for all of those months
-    peers.push({ name: q.name, join: `${MON_TITLE[j % 12]} ${String(Math.floor(j / 12)).slice(-2)}`, total: sumFirst(q, j), gone: q.active === false || !!q.resignedOn });
+    const base = { name: q.name, join: `${MON_TITLE[j % 12]} ${String(Math.floor(j / 12)).slice(-2)}`, gone: q.active === false || !!q.resignedOn };
+    if (j + m - 1 > last) { peers.push({ ...base, total: null, why: 'joined too recently' }); continue; }
+    if (covered(q, j, j + m - 1) < m) {
+      const first = Math.min(...(q.trueNrDetails || []).map((d) => keyIdx(d.month)).filter((i) => i != null));
+      peers.push({ ...base, total: null, why: first > j ? 'joined before the True NR data starts, first months not available' : 'True NR missing for some of those months' });
+      continue;
+    }
+    peers.push({ ...base, total: sumFirst(q, j) });
   }
-  peers.sort((x, y) => y.total - x.total);
+  peers.sort((x, y) => (y.total ?? -Infinity) - (x.total ?? -Infinity));
   const mine = sumFirst(e, jIdx);
   const head = `True NR after ${m} month${m === 1 ? '' : 's'} of joining${m < n ? ` (latest ${n - m} month${n - m === 1 ? '' : 's'} not in the API yet)` : ''} — ${e.name.split(' ')[0]}: ${L(mine)}`;
-  if (!peers.length) return `${head}. No other ${e.country} Sales person has True NR covering their first ${m} month${m === 1 ? '' : 's'} yet.`;
-  return `${head}. Same-country (${e.country}) peers over the same ${m} month${m === 1 ? '' : 's'} since joining: ${peers.map((x) => `${x.name} (joined ${x.join}${x.gone ? ', left' : ''}) ${L(x.total)}`).join('; ')}`;
+  if (!peers.length) return `${head}. ${PEER_POOL[e.country] ? `No other ${e.country} peer on the overseas peer list.` : `${e.country} has no one on the overseas peer list.`}`;
+  return `${head}. Same-country (${e.country}) peers over the same ${m} month${m === 1 ? '' : 's'} since joining: ${peers.map((x) => `${x.name} (joined ${x.join}${x.gone ? ', left' : ''}) ${x.total == null ? `n/a — ${x.why}` : L(x.total)}`).join('; ')}`;
 }
 const upMonths = (T) => [1, 2].map((k) => MON_TITLE[(dateIdx(T) + k) % 12]).join(' + ');
 
