@@ -168,33 +168,38 @@ function trueNrLast60(e, T, from) {
   const days = Math.max(1, (T.getTime() - from.getTime()) / DAY);
   return { items, total, days, avgL: items.length ? total / (days / 30.4) / 1e5 : null };
 }
-// Overseas people on Watch or High concern: what other Sales people from the SAME country had booked (NR) after the same number of months since joining
-// (joining month + completed months after it), so a low figure can be read against how that country's ramp-up really looks.
-// Peers need NR history covering their own joining month (the monthly NR feed starts Jun 2025) and enough completed months.
+// Overseas people on Watch or High concern: what other Sales people from the SAME country had booked (True NR, the same figure the score uses) after the
+// same number of months since joining (joining month + the completed months after it), so a low figure can be read against how that country's ramp-up
+// really looks. Only for people still in their first year: for anyone longer in the job a "first months" comparison says nothing.
+// The comparison covers the months the API already has True NR for (it can lag the latest month); peers are judged on exactly the same months.
 function peerNrNote(e, all, now) {
   const doj = parseDoj(e.doj);
   if (!doj || !e.country || e.country === 'India') return null;
   const jIdx = dateIdx(new Date(doj + 'T12:00:00')), last = dateIdx(now) - 1;
   const n = last - jIdx + 1;
   if (n < 1) return null;
-  const sumFirst = (q, j) => (q.nrMonthlyDetails || []).reduce((t, d) => { const i = keyIdx(d.month); return i != null && i >= j && i < j + n && Number.isFinite(Number(d.nr)) ? t + Number(d.nr) : t; }, 0);
-  const histStart = (q) => Math.min(...(q.nrMonthlyDetails || []).map((d) => keyIdx(d.month)).filter((i) => i != null));
+  if (n > 12) return `Joined ${n} months ago — the first-months comparison with same-country peers applies to the first year only.`;
+  const tnr = (q, i) => { const d = (q.trueNrDetails || []).find((x) => keyIdx(x.month) === i && x.trueNr != null && Number.isFinite(Number(x.trueNr))); return d ? Number(d.trueNr) : null; };
+  // months (from joining) this person has True NR for, without a gap
+  const covered = (q, j, upTo) => { let m = 0; while (j + m <= upTo && tnr(q, j + m) != null) m++; return m; };
+  const m = covered(e, jIdx, last);
   const L = (v) => `₹${r1(v / 1e5)} L`;
-  if (histStart(e) > jIdx) return `Same-months comparison not possible — joined ${n} month${n === 1 ? '' : 's'} ago, but the monthly NR history only starts ${MON_TITLE[histStart(e) % 12]} ${Math.floor(histStart(e) / 12)}.`;
+  if (m < 1) return `Same-months comparison not possible — no True NR from the API yet for ${e.name.split(' ')[0]}'s joining month onwards.`;
+  const sumFirst = (q, j) => { let t = 0; for (let k = 0; k < m; k++) t += tnr(q, j + k); return t; };
   const peers = [];
   for (const q of all) {
     if (q.id === e.id || q.team !== 'Sales' || q.country !== e.country || isAsm(q)) continue;
     const qd = parseDoj(q.doj);
     if (!qd) continue;
     const j = dateIdx(new Date(qd + 'T12:00:00'));
-    if (j + n - 1 > last || histStart(q) > j) continue; // not enough months yet / NR history does not reach their joining month
+    if (j + m - 1 > last || covered(q, j, j + m - 1) < m) continue; // not enough months yet / no True NR for all of those months
     peers.push({ name: q.name, join: `${MON_TITLE[j % 12]} ${String(Math.floor(j / 12)).slice(-2)}`, total: sumFirst(q, j), gone: q.active === false || !!q.resignedOn });
   }
-  peers.sort((a, b) => b.total - a.total);
+  peers.sort((x, y) => y.total - x.total);
   const mine = sumFirst(e, jIdx);
-  const head = `NR after ${n} month${n === 1 ? '' : 's'} of joining — ${e.name.split(' ')[0]}: ${L(mine)}`;
-  if (!peers.length) return `${head}. No other ${e.country} Sales person has NR history covering their first ${n} month${n === 1 ? '' : 's'} yet.`;
-  return `${head}. Same-country (${e.country}) peers at the same point: ${peers.map((x) => `${x.name} (joined ${x.join}${x.gone ? ', left' : ''}) ${L(x.total)}`).join('; ')}`;
+  const head = `True NR after ${m} month${m === 1 ? '' : 's'} of joining${m < n ? ` (latest ${n - m} month${n - m === 1 ? '' : 's'} not in the API yet)` : ''} — ${e.name.split(' ')[0]}: ${L(mine)}`;
+  if (!peers.length) return `${head}. No other ${e.country} Sales person has True NR covering their first ${m} month${m === 1 ? '' : 's'} yet.`;
+  return `${head}. Same-country (${e.country}) peers over the same ${m} month${m === 1 ? '' : 's'} since joining: ${peers.map((x) => `${x.name} (joined ${x.join}${x.gone ? ', left' : ''}) ${L(x.total)}`).join('; ')}`;
 }
 const upMonths = (T) => [1, 2].map((k) => MON_TITLE[(dateIdx(T) + k) % 12]).join(' + ');
 
