@@ -6,7 +6,6 @@
 // "Suggested" Worry Index = the dashboard's signals re-weighted by the 27 Oct back-test (rules written out in the report text).
 import ExcelJS from 'exceljs';
 import { getEmployees } from './queries.js';
-import { getIsoWeek, isPastWednesdayCheckIn, weekDateRange } from './weekUtils.js';
 import { computeSignalReport } from './data.js';
 import { PAST_ML } from './pastMl.js';
 import { displayDateToIso } from './analysis.js';
@@ -271,16 +270,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     if (team === 'Sales') {
       if (L === 'Tech calls' || L === 'Tech calls < 1 per week' || L === 'External meetings < 1 per week') continue; // 0 / on hold
       if (L === 'Negative enquiry audit') pts = -5 * Math.min(s.count || 1, 2); // −5 each, capped −10
-      if (L === 'Weekly progress email not received') { // -10 per calendar month in which a weekly report was missed (last 4 weeks)
-        const months = new Set();
-        for (const w of e.weeks || []) {
-          if (w.state === 'Received' || !w.week) continue;
-          if (w.week === getIsoWeek(new Date()) && !isPastWednesdayCheckIn(w.week)) continue;
-          const r = weekDateRange(w.week);
-          if (r.end.getTime() >= wkSince.getTime() && r.start.getTime() <= T.getTime()) months.add(`${r.start.getFullYear()}-${r.start.getMonth()}`);
-        }
-        pts = -10 * Math.max(1, months.size);
-      }
+      if (L === 'Weekly progress email not received') pts = -10 * (s.count || 1); // -10 for every weekly report missed in the last 4 weeks
       if (VC && /^Weekly response quality/.test(L) && pts < 0) pts = Math.max(-3, pts / 2); // soft signal: half weight, capped at -3
     } else {
       if (L === 'Tech calls converted' || L === 'Polls participated') continue; // 0
@@ -600,7 +590,7 @@ function trainerWeightsSection() {
 function salesWeightsSection() {
   const rows = [
     ['Weekly response quality (AI rating of each weekly check-in, last 4 weeks)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
-    ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 per month in which a weekly report was missed'],
+    ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 for every weekly report missed'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
     ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
     ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],

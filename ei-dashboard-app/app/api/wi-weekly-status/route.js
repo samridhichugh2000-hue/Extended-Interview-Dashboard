@@ -55,5 +55,5 @@ export async function GET(request) {
       });
     }
   }
-  return NextResponse.json({ generatedAt: new Date().toISOString(), note: 'Suggested Worry Index (re-weighted). Weekly email: -10 per calendar month with a missed weekly report in the last 4 weeks. Levels: Sales High concern <= -9, Watch <= -6; Trainer High concern <= -9, Watch <= -4.', count: rows.length, employees: rows });
+  return NextResponse.json({ generatedAt: new Date().toISOString(), note: 'Suggested Worry Index (re-weighted). Weekly email: -10 for every weekly report missed in the last 4 weeks. Levels: Sales High concern <= -9, Watch <= -6; Trainer High concern <= -9, Watch <= -4.', count: rows.length, employees: rows });
 }
