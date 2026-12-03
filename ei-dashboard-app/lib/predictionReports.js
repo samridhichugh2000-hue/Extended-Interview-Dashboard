@@ -6,7 +6,7 @@
 // "Suggested" Worry Index = the dashboard's signals re-weighted by the 27 Oct back-test (rules written out in the report text).
 import ExcelJS from 'exceljs';
 import { getEmployees } from './queries.js';
-import { computeSignalReport } from './data.js';
+import { computeSignalReport, SIGNAL_DEFS, lowActivityDays } from './data.js';
 import { PAST_ML } from './pastMl.js';
 import { displayDateToIso } from './analysis.js';
 import { parseDoj, quarterOf } from './performanceSummary.js';
@@ -61,7 +61,8 @@ const DISPLAY = {
   'No emails sent (low email activity)': 'Low email activity',
   'Zero assignments since joining, including future': 'Zero assignments since joining',
 };
-const fmtPts = (p) => (p > 0 ? `+${r1(p)}` : `${r1(p)}`);
+const fmtPts = (p) => (p > 0 ? `+${r1(p)}` : p < 0 ? `-${r1(-p)}` : '0');
+const wiBr = (sc) => (!sc || sc.noScore ? '' : `(${fmtPts(sc.wi)})`); // scores are always shown in brackets with their sign
 
 // A copy of the employee as it stood on date T (dated lists cut at T, tenure shifted back) — used for the "30 days before" score.
 function asOf(e, T) {
@@ -112,6 +113,8 @@ function sigData(e, s, since) {
     return r.length ? `weekly check-in AI ratings (★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2): ${r.join(', ')}` : '';
   }
   if (s.label === 'Weekly progress email not received') return `${s.count} weekly check-in(s) not received`;
+  if (/^Low RMS activity/.test(s.label)) return `days with under 5 RMS clicks: ${s.detail || 'no data'}`;
+  if (/^No emails sent/.test(s.label)) return `working days with no email sent: ${s.detail || 'no data'}`;
   const parts = [];
   if (s.count != null) parts.push(`${s.count} × ${r1(s.pts / s.count)}`);
   if (s.detail) parts.push(s.detail);
@@ -246,7 +249,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   if (team === 'Trainer') {
     const tenMo = (T - dojDate) / DAY / 30.4; // months since joining at T: a new joiner is not expected to be highly utilised
     const u = (e.utilMonthlyDetails || []).map((d) => ({ i: keyIdx(d.month), v: Number(d.util) })).filter((d) => d.i != null && d.i <= last && d.i >= Math.max(last - 2, dateIdx(dojDate)) && Number.isFinite(d.v));
-    if (!u.length) checked.push('Utilization (3-mo avg): no data on file');
+    if (!u.length) checked.push({ name: 'Utilization (3-mo avg)', status: 'No data on file', value: '' });
     if (u.length) {
       const avg = u.reduce((s, d) => s + d.v, 0) / u.length;
       extras.util3 = r1(avg);
@@ -283,25 +286,34 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     if (pts) scoredLabels.add(L);
     add(DISPLAY[L] || L, pts, { data: sigData(e, s, WEEKLY.has(L) ? wkSince : since) });
   }
-  // Parameters checked that add no points: clear, no data, not tracked, or not weighted in this report.
+  // Parameters checked that add no points: clear, no data, not tracked, or not weighted in this report. Each one keeps its value so nothing is left out.
   for (const s of allSigs) {
     if (scoredLabels.has(s.label)) continue;
     const name = DISPLAY[s.label] || s.label;
-    const detail = s.detail ? ` — ${s.detail}` : '';
+    const def = SIGNAL_DEFS.find((d) => d.label === s.label);
+    const win = WEEKLY.has(s.label) ? wkSince : since;
+    let value = s.detail || '';
+    if (/^Low RMS activity/.test(s.label) && value) value = `days with under 5 RMS clicks: ${value}`;
+    if (/^No emails sent/.test(s.label) && value) value = `working days with no email sent: ${value}`;
+    if (s.label === 'Days with no meeting attended') {
+      const m = lowActivityDays(e, 'meeting', win, T);
+      value = m && m.total ? `meetings attended on ${m.total - m.flagged} of ${m.total} working days (${Math.round(((m.total - m.flagged) / m.total) * 100)}%); no meeting on ${m.flagged}` : 'no meeting data in the window';
+    } else if (!value && def?.countInWindow && s.status !== 'no-data' && s.status !== 'not-tracked') {
+      let cnt = null; try { cnt = def.countInWindow(e, win, T); } catch { /* leave blank */ }
+      if (cnt != null) value = `${cnt} in ${dmy(win)}–${dmy(T)}`;
+    }
     const zeroWeight = (team === 'Sales' && ['Tech calls', 'Tech calls < 1 per week', 'External meetings < 1 per week'].includes(s.label)) || (team === 'Trainer' && ['Tech calls converted', 'Polls participated', 'Skills count < weeks since joining', 'HR incidents (positive)', 'Zero assignments since joining, including future'].includes(s.label));
-    const text = s.status === 'fired' ? (zeroWeight ? `${name}: not scored in this report (weight 0)${detail}` : `${name}: 0 pts${detail}`)
-      : s.status === 'clear' ? `${name}: 0 pts, not triggered${detail}`
-      : s.status === 'no-data' ? `${name}: no data on file`
-      : s.status === 'not-tracked' ? `${name}: not tracked yet`
-      : `${name}: not dated, not scored`;
-    checked.push(text);
+    if (!value && /^Weekly response quality/.test(s.label) && s.status !== 'not-tracked') value = 'no AI-rated weekly responses in the window';
+    const status = s.label === 'Days with no meeting attended' ? 'Shown only (no points)' : s.status === 'fired' ? (zeroWeight ? 'Not scored in this report (weight 0)' : 'Zero points')
+      : s.status === 'clear' ? 'Not triggered' : s.status === 'no-data' ? 'No data on file' : s.status === 'not-tracked' ? 'Not tracked yet' : 'Not dated, not scored';
+    checked.push({ name, status, value });
   }
 
   if (team === 'Sales') {
     // Negative HR incidents in the last 4 weeks: −2 each, capped −4
     const negList = (e.shoddyNegDetails || []).filter((x) => { const d = parseDate(x.reportedDate); return d && d >= since && d <= T; });
     const neg = negList.length;
-    if (!neg) checked.push('Negative HR incidents (4 weeks): 0 pts, none');
+    if (!neg) checked.push({ name: 'Negative HR incidents (4 weeks)', status: 'Not triggered', value: 'none in the last 4 weeks' });
     add('Negative HR incidents (4 weeks)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
     // SCs in the last 30 days: zero = -15 (nothing else for a low count); +1 for every CONFIRMED SC (quotation status "confirmed").
     // Cancelled SCs never count (e.scDetails already leaves them out); tentative ones count as raised but earn no point.
@@ -327,6 +339,17 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
       const joiner = (T - dojDate) / DAY / 30.4 < 6; // first 6 months from joining: graded bands, low-but-positive NR is normal
       tPts = avgL < 0 ? -6 : avgL < (joiner ? 3 : 5) ? -3 : 0;
       parts.push({ label: `True NR last 60 days ₹${r1(t.total / 1e5)} L (₹${r1(avgL)} L a month)`, pts: tPts, tnr: true, data: `${t.items.map((d) => `${MON_TITLE[d.i % 12]} ₹${r1(d.v / 1e5)} L${d.frac < 1 ? ` (${Math.round(d.frac * 100)}% of the month in the window)` : ''}`).join(', ')} → ₹${r1(t.total / 1e5)} L over ${Math.round(t.days)} days = ₹${r1(avgL)} L a month (${joiner ? 'joiner, first 6 months: negative = −6, under ₹3 L = −3' : 'negative = −6, under ₹5 L = −3'})` });
+    }
+    // True NR and NR before salary & marketing cost, last 3 completed months + the current month so far (information, not scored).
+    {
+      const idxs = [last - 2, last - 1, last, last + 1];
+      const line = idxs.map((i) => {
+        const t = (e.trueNrDetails || []).find((d) => keyIdx(d.month) === i && Number.isFinite(Number(d.trueNr)));
+        const n = (e.nrMonthlyDetails || []).find((d) => keyIdx(d.month) === i && Number.isFinite(Number(d.nr)));
+        if (!t && !n) return null;
+        return `${MON_TITLE[i % 12]}${i === last + 1 ? ' (so far)' : ''}: True NR ${t ? '₹' + r1(Number(t.trueNr) / 1e5) + ' L' : 'n/a'}, NR ${n ? '₹' + r1(Number(n.nr) / 1e5) + ' L' : 'n/a'}`;
+      }).filter(Boolean).join(' | ');
+      checked.unshift({ name: 'True NR vs NR (before salary & marketing cost)', status: 'Information', value: line || 'no NR data on file' });
     }
     // True NR direction (display only, not scored): last completed month vs the one before, with the current month so far for context.
     {
@@ -360,7 +383,11 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   const wi = r1(clean.reduce((s, p) => s + p.pts, 0) + 0);
   if (sa) { extras.targetNote = sa.note; extras.targetPct = sa.curPct; }
   const wiNoEmail = r1(clean.filter((p) => p.label !== (DISPLAY['Weekly progress email not received'] || 'Weekly progress email not received')).reduce((s, p) => s + p.pts, 0));
-  return { noScore: false, checked, wi, wiNoEmail, emailSoft: team === 'Trainer', parts: clean, display, hardNeg: hardTotal < 0, extras, achieved: !!sa };
+  const allParams = [
+    ...display.map((p) => ({ name: p.label, value: p.data || '', pts: p.pts, status: p.setAside ? 'Set aside (not counted)' : p.pts < 0 ? 'Negative' : p.pts > 0 ? 'Positive' : 'Zero points' })),
+    ...checked.map((c) => ({ name: c.name, value: c.value, pts: 0, status: c.status })),
+  ];
+  return { noScore: false, checked, allParams, wi, wiNoEmail, emailSoft: team === 'Trainer', parts: clean, display, hardNeg: hardTotal < 0, extras, achieved: !!sa };
 }
 function levelFor(team, sc) {
   if (!sc || sc.noScore) return 'No score';
@@ -388,9 +415,9 @@ const dataText = (sc) => (sc && !sc.noScore ? sc.parts.filter((p) => p.pts < 0 &
 const breakdownText = (sc) => {
   if (!sc || sc.noScore) return '';
   const rows = (sc.display || []).slice().sort((a, b) => (a.setAside ? 1 : 0) - (b.setAside ? 1 : 0) || a.pts - b.pts);
-  const items = rows.map((p) => (p.setAside ? `${p.label} (${fmtPts(p.pts)}) — set aside, not counted (the hard factors are negative)` : `${p.label} (${p.pts ? fmtPts(p.pts) : '0 pts'})`));
-  const chk = (sc.checked || []).length ? ` | Also checked, no points: ${sc.checked.join('; ')}` : '';
-  return `Total ${fmtPts(sc.wi)}${items.length ? ' = ' + items.join('; ') : ' (no signals fired)'}${chk}${sc.achieved && sc.extras?.targetNote ? ` | ${sc.extras.targetNote}` : ''}`;
+  const items = rows.map((p) => (p.setAside ? `${p.label} (${fmtPts(p.pts)}) — set aside, not counted (the hard factors are negative)` : `${p.label} (${fmtPts(p.pts)})`));
+  const chk = (sc.checked || []).length ? ` | Also checked, no points: ${sc.checked.map((c) => `${c.name} (0): ${c.status.toLowerCase()}${c.value ? ' — ' + c.value : ''}`).join('; ')}` : '';
+  return `Total (${fmtPts(sc.wi)})${items.length ? ' = ' + items.join('; ') : ' (no signals fired)'}${chk}${sc.achieved && sc.extras?.targetNote ? ` | ${sc.extras.targetNote}` : ''}`;
 };
 const reasonText = (sc) => (sc && !sc.noScore ? sc.parts.filter((p) => p.pts < 0).sort((a, b) => 0).map((p) => `${p.label} (${fmtPts(p.pts)})`).join('; ') : '');
 
@@ -474,7 +501,7 @@ const levelCell = (p) => {
   return cell(`<b>${esc(lv)}</b>${why}${peer}${okInfo}`, base);
 };
 // The dashboard's own (complete) Worry Index for the person: every signal, all time. Null when the dashboard does not score them.
-const completeWi = (p) => (p.e.score == null ? '—' : r1(p.e.score));
+const completeWi = (p) => (p.e.score == null ? '—' : `(${fmtPts(p.e.score)})`);
 const rowFill = (p) => (p.onStatus ? `;background:#${STATUS_FILL[p.onStatus]}` : '');
 const nl = (s) => esc(s).replace(/\n/g, '<br/>');
 
@@ -491,7 +518,7 @@ function trainerPart1Rows(data, now) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const curUtil = utilByMonth(e, cur.idx);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${c(p.sc.noScore ? '' : p.sc.wi)}${c(completeWi(p))}${levelCell({ ...p })}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell({ ...p })}</tr>`;
   });
 }
 function mainLast60(e, now) {
@@ -504,7 +531,7 @@ function trainerPart2Rows(list, data, label30) {
     const e = p.e;
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(breakdownText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(breakdownText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
@@ -514,7 +541,7 @@ function salesPart1Rows(data) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const m = salesFacts(e, data.now);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(p.sc.noScore ? '' : p.sc.wi)}${c(completeWi(p))}${levelCell(p)}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell(p)}</tr>`;
   });
 }
 function salesFacts(e, now) {
@@ -535,7 +562,7 @@ function salesPart2Rows(list, data) {
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
     const x = p.sc.extras || {};
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.sc.noScore ? '' : p.sc.wi)}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c(x.targetStatus || '')}${cell(esc(breakdownText(p.sc) || '—') + (p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : ''))}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c(x.targetStatus || '')}${cell(esc(breakdownText(p.sc) || '—') + (p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : ''))}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
@@ -629,7 +656,7 @@ export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
 // ---------- rendering: the Excel attachment (one tab, same layout as before) ----------
 function fillCell(cellRef, hex) { cellRef.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex } }; }
 
-async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1Note, part2Heads, part2Rows, part2Intro, weights) {
+async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1Note, part2Heads, part2Rows, part2Intro, weights, extra) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('PA Algo and Prediction');
   const head = (row) => { row.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fillCell(c, '3F4A8A'); c.alignment = { wrapText: true, vertical: 'top' }; }); };
@@ -668,7 +695,35 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
   ws.columns.forEach((col, i) => { col.width = [24, 10, 22, 18, 16, 60, 12, 12, 12, 14, 14, 14, 40][i] || 16; });
   for (let i = ws.columns.length; i < widths; i++) ws.getColumn(i + 1).width = 16;
   ws.getRow(1).alignment = { wrapText: false };
+  if (extra) extra(wb);
   return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// One easy-to-read tab: every parameter for every person, one row each (filterable), with its value, points and status.
+function addAllParamsSheet(wb, people) {
+  const ws = wb.addWorksheet('All parameters');
+  ws.addRow(['Every Worry Index parameter for every person (suggested weights): the value behind it, the points, and why. Nothing is left out: zero and unscored parameters are listed too. Filter by employee, level or status.']).font = { bold: true };
+  ws.addRow([]);
+  const hr = ws.addRow(['Employee', 'Emp ID', 'Manager', 'Level', 'Suggested WI', 'Parameter', 'Value / data', 'Points', 'Status']);
+  hr.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fillCell(c, '3F4A8A'); c.alignment = { wrapText: true, vertical: 'top' }; });
+  const FILL = { Negative: 'F8CBAD', Positive: 'E2EFDA', 'Set aside (not counted)': 'D9D9D9', Information: 'DDEBF7' };
+  const order = (r) => (r.pts < 0 ? 0 : r.status === 'Set aside (not counted)' ? 3 : r.pts > 0 ? 1 : r.status === 'Information' ? 2 : 2.5);
+  for (const p of people) {
+    if (!p.sc || p.sc.noScore) continue;
+    const rows = (p.sc.allParams || []).slice().sort((a, b) => order(a) - order(b) || a.pts - b.pts);
+    rows.forEach((r, i) => {
+      const row = ws.addRow([p.e.name, p.e.id, p.e.manager || '\u2014', p.level, p.sc.wi, r.name, r.value, r.pts, r.status]);
+      row.getCell(8).numFmt = '+0.##;-0.##;0';
+      row.getCell(5).numFmt = '+0.##;-0.##;0';
+      row.eachCell({ includeEmpty: true }, (c) => { c.alignment = { wrapText: true, vertical: 'top' }; });
+      if (FILL[r.status]) fillCell(row.getCell(8), FILL[r.status]);
+      if (LEVEL_FILL[p.level]) fillCell(row.getCell(4), LEVEL_FILL[p.level]);
+      if (i === 0) { row.getCell(1).font = { bold: true }; row.eachCell({ includeEmpty: true }, (c) => { c.border = { top: { style: 'medium', color: { argb: 'FF3F4A8A' } } }; }); }
+    });
+  }
+  [22, 10, 20, 14, 12, 42, 80, 9, 26].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  ws.views = [{ state: 'frozen', ySplit: 3 }];
+  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: 9 } };
 }
 
 export async function buildTrainerWorkbook(data) {
@@ -692,7 +747,8 @@ export async function buildTrainerWorkbook(data) {
     ['Employee', 'Emp ID', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
     p2,
     { title: `2. Prediction — trainers not on a running PA/PIP, suggested Worry Index`, text: 'Levels: High concern = −9 or below, Watch = −4 to −9, OK = above −4. Suggested Trainer weights: utilization over the last 3 completed months — 6 months and over: below 30% −6, 30–40% −3; 2–6 months: below 15% −6, 15–25% −3; first 2 months: not penalised; tech calls converted and polls 0; course marking capped at +5; negative delivery feedback −2 each; manager feedback below average −2; the rest as on the dashboard. Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): the suggested score had 35% of the cases that got a PA/PIP on High concern or Watch, against 15% of those that did not. Early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.' },
-    { note: 'Suggested score = the sum of these points per trainer, counted from the end of the training month. Levels: High concern = −9 or below, Watch = −9 to −4, OK = above −4. Utilization is judged by tenure.', rows: TRAINER_WEIGHT_ROWS }
+    { note: 'Suggested score = the sum of these points per trainer, counted from the end of the training month. Levels: High concern = −9 or below, Watch = −9 to −4, OK = above −4. Utilization is judged by tenure.', rows: TRAINER_WEIGHT_ROWS },
+    (wb) => addAllParamsSheet(wb, [...t.notOn, ...t.fired.filter((p) => !t.notOn.includes(p))])
   );
 }
 
@@ -718,6 +774,8 @@ export async function buildSalesWorkbook(data) {
     ['Employee', 'Emp ID', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
     p2,
     { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
+    null,
+    (wb) => addAllParamsSheet(wb, [...s.notOn, ...s.fired.filter((p) => !s.notOn.includes(p))])
   );
 }
 
