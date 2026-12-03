@@ -6,6 +6,7 @@
 // "Suggested" Worry Index = the dashboard's signals re-weighted by the 27 Oct back-test (rules written out in the report text).
 import ExcelJS from 'exceljs';
 import { getEmployees } from './queries.js';
+import { getIsoWeek, isPastWednesdayCheckIn, weekDateRange } from './weekUtils.js';
 import { computeSignalReport } from './data.js';
 import { PAST_ML } from './pastMl.js';
 import { displayDateToIso } from './analysis.js';
@@ -270,7 +271,16 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     if (team === 'Sales') {
       if (L === 'Tech calls' || L === 'Tech calls < 1 per week' || L === 'External meetings < 1 per week') continue; // 0 / on hold
       if (L === 'Negative enquiry audit') pts = -5 * Math.min(s.count || 1, 2); // −5 each, capped −10
-      if (L === 'Weekly progress email not received') pts = Math.max(pts, -6);
+      if (L === 'Weekly progress email not received') { // -10 per calendar month in which a weekly report was missed (last 4 weeks)
+        const months = new Set();
+        for (const w of e.weeks || []) {
+          if (w.state === 'Received' || !w.week) continue;
+          if (w.week === getIsoWeek(new Date()) && !isPastWednesdayCheckIn(w.week)) continue;
+          const r = weekDateRange(w.week);
+          if (r.end.getTime() >= wkSince.getTime() && r.start.getTime() <= T.getTime()) months.add(`${r.start.getFullYear()}-${r.start.getMonth()}`);
+        }
+        pts = -10 * Math.max(1, months.size);
+      }
       if (VC && /^Weekly response quality/.test(L) && pts < 0) pts = Math.max(-3, pts / 2); // soft signal: half weight, capped at -3
     } else {
       if (L === 'Tech calls converted' || L === 'Polls participated') continue; // 0
@@ -303,19 +313,18 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     const neg = negList.length;
     if (!neg) checked.push('Negative HR incidents (4 weeks): 0 pts, none');
     add('Negative HR incidents (4 weeks)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
-    // SCs per 30 days (needs ≥ 3 weeks of monitoring; a shorter window is scaled to 30 days)
-    const scFrom = new Date(Math.max(T.getTime() - 30 * DAY, monitor.getTime()));
-    const scDays = Math.round((T - scFrom) / DAY);
-    let scPts = 0;
-    if (scDays >= 21) {
-      const scList = (e.scDetails || []).map((x) => parseDate(x.createdOn)).filter((d) => d && d > scFrom && d <= T).sort((a, b) => b - a);
-      const n = scList.length;
-      const per30 = n * 30 / scDays;
-      extras.sc30 = scDays >= 30 ? n : r1(per30); // the actual count in the last 30 days (scaled only for people monitored for under 30 days)
-      const tenured = (T - dojDate) / DAY / 30.4 >= 6;
-      if (variant === 'old_sc') scPts = per30 < 3 ? -6 : per30 < 8 ? -3 : 0;
-      else scPts = per30 < 2 ? -6 : (tenured && per30 < 4) ? -3 : 0; // under 2 = -6; under 4 = -3 only beyond the first 6 months
-      parts.push({ label: scDays >= 30 ? `${n} SC${n === 1 ? '' : 's'} in the last 30 days` : `${n} SC${n === 1 ? '' : 's'} in ${scDays} days (≈ ${r1(per30)} per 30 days)`, pts: scPts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}${n ? ': ' + scList.map(dmy).join(', ') : ''} (under 2 = −6; under 4 = −3 for people past 6 months; otherwise 0)` });
+    // SCs in the last 30 days: zero = -15 (nothing else for a low count); +1 for every CONFIRMED SC (quotation status "confirmed").
+    // Cancelled SCs never count (e.scDetails already leaves them out); tentative ones count as raised but earn no point.
+    // People in their first 30 days since joining are never scored (T >= monitor above), so the full last-30-days window is always judged.
+    {
+      const scFrom = new Date(T.getTime() - 30 * DAY);
+      const inWin = (e.scDetails || []).filter((x) => { const d = parseDate(x.createdOn); return d && d > scFrom && d <= T; });
+      const confirmed = inWin.filter((x) => /^confirmed$/i.test(String(x.quotationStatus || '').trim()));
+      const n = inWin.length, c = confirmed.length;
+      extras.sc30 = n; extras.sc30Confirmed = c;
+      const pts = n === 0 ? -15 : c;
+      const label = n === 0 ? 'Zero SCs in the last 30 days' : `${c} confirmed SC${c === 1 ? '' : 's'} in the last 30 days${n > c ? ` (${n - c} not confirmed)` : ''}`;
+      parts.push({ label, pts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}, ${c} confirmed (zero SCs = −15; +1 for each confirmed SC; cancelled SCs do not count; not applied in the first 30 days since joining)` });
     }
     // True NR over the last 60 days only (older months lapse), as an average ₹L per month
     const nrFrom = new Date(Math.max(T.getTime() - 60 * DAY, monitor.getTime()));
@@ -345,7 +354,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   }
   // Target achievers (70%+ of this quarter's target): level is forced to OK in levelFor; the real score and breakdown stay visible.
   // so only the soft factors (check-ins, manager feedback, HR incidents, ...) can put them on Watch.
-  const sa = team === 'Sales' && isToday ? strongAchiever(e, T) : null;
+  const sa = null; // target achievement is information only now: it no longer overrides the level
   if (team === 'Sales' && isToday) { const ts = targetStatus(e, T); extras.targetStatus = ts ? ts.text : 'No quarter target on file'; if (extras.tnr60L != null) extras.nrStatus = `True NR last 60 days ₹${extras.tnr60L} L (₹${extras.tnrAvgL} L a month)`; }
   // Hard performance factors (Sales: True NR and SCs; Trainers: utilization and SC utilization) cannot be rectified by soft factors:
   // while the hard factors add up to a deficit, positive points from the soft ones (check-in ratings, positive incidents, ideas, F2F, ...)
@@ -591,11 +600,11 @@ function trainerWeightsSection() {
 function salesWeightsSection() {
   const rows = [
     ['Weekly response quality (AI rating of each weekly check-in, last 4 weeks)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
-    ['Weekly progress email not received (last 4 weeks only)', '−2 each', '−2 each, max −6'],
+    ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 per month in which a weekly report was missed'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
     ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
     ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],
-    ['SCs in the last 30 days', 'not scored', 'Under 2 = −6; under 4 = −3 (only past 6 months from joining); otherwise 0'],
+    ['SCs in the last 30 days (not applied in the first 30 days since joining; cancelled SCs do not count)', 'not scored', 'Zero SCs = −15; +1 for every confirmed SC (quotation status confirmed). No other deduction for a low count'],
     ['True NR of the last 60 days, as a monthly average (older months lapse)', 'not scored', 'Past 6 months: below ₹0 = −6, below ₹5 L = −3. First 6 months: below ₹0 = −6, below ₹3 L = −3. Otherwise 0'],
     ['Positive signals: HR incidents (positive) +3, Ideas for improvement +1, Applied for KGT +1, F2F attended +1, F2F presenter +0.5', 'as listed', 'same'],
     ['Low RMS activity; no emails sent', '0 to −2 each', 'same'],
@@ -605,7 +614,7 @@ function salesWeightsSection() {
   return `<h3 style="color:#3F4A8A">3. Weights behind the suggested score</h3>`
     + `<p>Suggested score = the sum of the points below, counted from the end of each person's first (training) month, over the last 4 weeks unless stated; every deduction lapses after 4 weeks (a weekly email missed 5 weeks ago or an audit older than 4 weeks no longer counts). Level: High concern = −9 or below, Watch = −9 to −6, OK = above −6.</p>`
     + table(['Signal', 'Dashboard weight', 'Suggested weight used here'], [body])
-    + `<p><b>Hard factors come first.</b> True NR and SCs are the factors that matter most: while they add up to a deficit, positive points from soft factors (weekly check-in ratings, positive HR incidents, ideas, F2F, ...) are set aside and not counted, and the level can never be OK. The set-aside credit is still listed in each person's breakdown.</p><p>One override: currently at 70% or more of the running quarter's target (Koenig True NR vs the CSM target): the level is OK whatever the other signals say. The real score and its breakdown are still shown.</p>`;
+    + `<p><b>Hard factors come first.</b> True NR and SCs are the factors that matter most: while they add up to a deficit, positive points from soft factors (weekly check-in ratings, positive HR incidents, ideas, F2F, ...) are set aside and not counted, and the level can never be OK. The set-aside credit is still listed in each person's breakdown.</p><p>Target achievement is not an override: someone at 88% or 90% of target with no SC in the last month is still scored on the points above and can be on Watch or High concern. The target status is shown for information only.</p>`;
 }
 
 export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
@@ -620,7 +629,7 @@ export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
     + `<h3 style="color:#3F4A8A">1. PA Algo firing today — ${s.fired.length} salespeople (${onPa.length} on a running PA/PIP)</h3>${legend('Sales')}`
     + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${upMonths(now)} ₹L`, 'Suggested WI (re-weighted)', 'Complete WI (dashboard, all signals)', 'Level (suggested) — total score and breakdown'], salesPart1Rows(data))
     + `<h3 style="color:#3F4A8A">2. Prediction — salespeople not on a running PA/PIP</h3>`
-    + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Worry Index; High concern = −9 or below, Watch = −6 to −9. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone who has reached 70% or more of this quarter's target is OK. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.</p>`
+    + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Worry Index; High concern = −9 or below, Watch = −6 to −9. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.</p>`
     + table(['Employee', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${upMonths(now)} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)'], salesPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
     + salesWeightsSection()
     + `<p style="color:#666;font-size:11px">True NR = NR net of salary and marketing cost. Generated from the EI dashboard data. Excluded from the lists: ASMs, salespeople on maternity leave and inactive employees.</p></div>`;
@@ -718,7 +727,7 @@ export async function buildSalesWorkbook(data) {
     `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today.`,
     ['Employee', 'Emp ID', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
     p2,
-    { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. In the back-test the suggested score flagged 63% of real Sales PA/PIP cases 30 days before they started, and 21% of salespeople who never got one. Anyone who has reached 70% or more of this quarter's target is OK. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
+    { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
   );
 }
 
