@@ -8,7 +8,8 @@ const RECIPIENT = 'Samridhi.chugh@koenig-solutions.com';
 // responded or not, so the "missed it" list is a byproduct of one full
 // table rather than a second query.
 //
-// Auto shoddy-marking is PAUSED — do not re-enable without explicit sign-off.
+// Auto shoddy-marking is NOT done here (it is paused in this Wednesday job). It now runs Friday evening from lib/weeklyShoddyRunner.js
+// (approved 2026-12-04).
 // This job used to also loop every non-responder through markIncident()
 // (raising a real Koenig HR incident) plus a "Shoddy incident notification"
 // email, both fully automated off nothing more than a missed check-in reply.

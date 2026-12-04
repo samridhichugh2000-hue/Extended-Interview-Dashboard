@@ -122,7 +122,7 @@ export function buildPerformanceSummary(employees, { today, quarter } = {}) {
 // way to tell, so they are recorded here by employee id: they count as NOT emailed, so anyone still below the bar is back under Eligible.
 // Q4 2026 (9 Nov 2026 round): Utkarsh Ghule, Chris Tzalabiras, Vinay Narayanan recalled; Mudit Misra, Saurabh Banerjee,
 // Kuldip Parmar, Jay Singh got a "disregard" correction (the later months' booked revenue had been missed).
-const RECALLED = { '2026-Q4': ['EMP4928', 'EMP2301', 'EMP3688', 'EMP3486', 'EMP2232', 'EMP2393', 'EMP4836'] };
+const RECALLED = { '2026-Q4': ['EMP4928', 'EMP2301', 'EMP3688', 'EMP3486', 'EMP2232', 'EMP2393', 'EMP4836', 'EMP4927'] };
 export const isRecalled = (key, empId) => (RECALLED[key] || []).includes(empId);
 
 // ---- email (identical to the Q4 2026 Performance Summary sent on 9 Nov 2026) ----

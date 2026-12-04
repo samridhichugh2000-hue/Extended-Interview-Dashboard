@@ -193,9 +193,24 @@ export async function syncPip() {
     updated++;
   }
 
+  // An incident cancelled/deleted in RMS simply stops being returned, so an employee whose every incident is gone never
+  // appears in byEmployee above and their old RMS rows (and PA/PIP status) would stay forever. Clear those here.
+  let cleared = 0;
+  const staleIds = (await db.execute('SELECT DISTINCT employee_id FROM pip_status WHERE source_id IS NOT NULL')).rows
+    .map((r) => r.employee_id).filter((id) => !byEmployee.has(id) && knownIds.has(id));
+  for (const employeeId of staleIds) {
+    statements.push({ sql: 'DELETE FROM pip_status WHERE employee_id = ? AND source_id IS NOT NULL', args: [employeeId] });
+    const localOpen = (localByEmployee.get(employeeId) || []).filter((l) => l.is_active).pop() || null;
+    statements.push({
+      sql: 'UPDATE employees SET status = ?, hr_note = ? WHERE id = ?',
+      args: [localOpen ? (localOpen.type === 'PIP' ? 'PIP Issued' : 'PA Issued') : 'In Progress', localOpen ? localOpen.comment : null, employeeId],
+    });
+    cleared++;
+  }
+
   if (statements.length) await db.batch(statements, 'write');
 
-  return { message: `Synced ${rows.length} incidents; ${byEmployee.size} matched; ${updated} employee records updated.` };
+  return { message: `Synced ${rows.length} incidents; ${byEmployee.size} matched; ${updated} employee records updated${cleared ? `; ${cleared} cleared (no longer in RMS)` : ''}.` };
 }
 
 export async function syncPms() {
@@ -2181,6 +2196,8 @@ export const SYNC_RUNNERS = {
   // Wednesday: Trainer + Sales "PA Algo today and 30-day Worry Index prediction" reports (lib/predictionReports.js).
   predictionreports: async () => (await import('./predictionReports.js')).sendWeeklyPredictionReports(),
   perfsummaryreminder: async () => (await import('./performanceSummaryStore.js')).sendPerformanceSummaryReminder(),
+  // Friday 19:00 IST: marks shoddy (Koenig RMS) for everyone sent this week's check-in who has not replied (lib/weeklyShoddyRunner.js).
+  weeklyshoddy: async () => (await import('./weeklyShoddyRunner.js')).markWeeklyShoddy(),
   weeklyresponsereport: async () => {
     const { sendWeeklyResponseReport } = await import('./weeklyResponseReportRunner.js');
     return sendWeeklyResponseReport();

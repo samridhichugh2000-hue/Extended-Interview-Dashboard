@@ -77,6 +77,11 @@ function run(script) {
     const child = spawn(process.execPath, [path.join(__dirname, script)], {
       cwd: appDir,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // The unreplied-emails sweep (~500 mailboxes through the thread judge) often outlasts the step timeout. Each mailbox is
+      // saved as it finishes, so every retry that day skips mailboxes already synced since local midnight and resumes.
+      env: script === 'sync-unreplied-emails.mjs'
+        ? { ...process.env, UNREPLIED_SKIP_SYNCED_AFTER: new Date(`${today}T00:00:00`).toISOString() }
+        : process.env,
     });
     const timer = setTimeout(() => { console.error(`${script} exceeded ${STEP_TIMEOUT_MS / 60000} min — killing it.`); child.kill(); }, STEP_TIMEOUT_MS);
     // Tee output to the log as before, but keep the tail so a failed feed's

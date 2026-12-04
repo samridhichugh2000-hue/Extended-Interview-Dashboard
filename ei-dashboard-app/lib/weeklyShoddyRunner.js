@@ -1,0 +1,95 @@
+import { getDb } from './db.js';
+
+const RECIPIENT = 'Samridhi.chugh@koenig-solutions.com';
+
+function shoddyMarkedEmailHtml({ name, week }) {
+  return `
+    <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
+      <p>Hi ${name}</p>
+      <p>This is for your information.</p>
+      <p>Remark : Missed the weekly Check-In for ${week}. Please note that submitting the response through the provided link is mandatory.</p>
+      <p>You are receiving this email because a Shoddy has been marked for you.</p>
+      <p>Marked by: HR Team</p>
+      <p>Regards,<br/>Team HR</p>
+    </div>`;
+}
+
+// People HR has asked to leave out of auto shoddy-marking (2026-12-04), whatever their reply status.
+const SHODDY_EXEMPT_IDS = [
+  'EMP4890', // Ashna Ahluwalia
+  'EMP3195', // Raahil Aggarwal
+  'EMP1931', // Vardaan Aggarwal
+  'EMP4894', // Mahak Sharma — resignation date already marked (not yet on the dashboard's dor column)
+];
+
+// Friday evening (IST): everyone who was sent this ISO week's weekly check-in (a weekly_responses row exists — NJs, people on
+// PA/PIP, the extra list and their reportees, i.e. exactly who the Monday sends cover) and has not replied gets a shoddy
+// marked in Koenig RMS, plus an email to them with their manager on cc and a summary to HR.
+// Not due a check-in, so never marked: anyone with no row for the week (e.g. trainers on 40+ SC hours are not sent one).
+// Anyone with a resignation date (dor) or last working day (lwd) on file is excluded too.
+// shoddy_marked_at guards against marking the same person twice for a week if this job is re-run.
+export async function markWeeklyShoddy() {
+  const db = getDb();
+  const { getIsoWeek, istDateKey } = await import('./weekUtils.js');
+  const { markIncident } = await import('./koenigMarkIncidentApi.js');
+  const { sendMail } = await import('./graphMailer.js');
+  const { getManagerEmail } = await import('./managerDirectory.js');
+
+  const week = getIsoWeek(new Date());
+  const todayIst = istDateKey(new Date());
+  const rows = (await db.execute({
+    sql: `SELECT r.id AS rid, r.sent_at, e.id, e.name, e.email, e.team, e.manager, e.rc_fully_booked_week, e.rc_fully_booked_sc_hours
+          FROM weekly_responses r JOIN employees e ON e.id = r.employee_id
+          WHERE r.week = ? AND r.state != 'Received' AND r.shoddy_marked_at IS NULL AND e.active = 1
+            AND (e.dor IS NULL OR e.dor = '') AND (e.lwd IS NULL OR e.lwd = '')
+            AND e.id NOT IN (${SHODDY_EXEMPT_IDS.map(() => '?').join(',')})
+          ORDER BY e.team, e.name`,
+    args: [week, ...SHODDY_EXEMPT_IDS],
+  })).rows;
+
+  const marked = [];
+  const failed = [];
+  const skipped = [];
+  for (const emp of rows) {
+    // A check-in sent today (late-added person) has had no time to be answered.
+    if (emp.sent_at && istDateKey(new Date(emp.sent_at)) === todayIst) { skipped.push(`${emp.name} (sent today)`); continue; }
+    // Trainers on 40+ SC hours are deliberately not given a check-in; if a row exists anyway, do not penalise.
+    if (emp.team === 'Trainer' && emp.rc_fully_booked_week === week && (emp.rc_fully_booked_sc_hours || 0) >= 40) { skipped.push(`${emp.name} (${emp.rc_fully_booked_sc_hours} SC hrs)`); continue; }
+    try {
+      const incident = await markIncident({
+        empId: String(emp.id).replace('EMP', ''),
+        reportedDate: new Date().toISOString().slice(0, 10),
+        reason: `No response to weekly check-in for ${week}`,
+      });
+      await db.execute({
+        sql: 'UPDATE weekly_responses SET shoddy_marked_at = ?, shoddy_incident_id = ? WHERE id = ?',
+        args: [new Date().toISOString(), incident?.IncidentId ?? null, emp.rid],
+      });
+      marked.push(emp.name);
+      // Best effort: the incident is already filed, so a mail failure is not a marking failure.
+      if (emp.email) {
+        try {
+          await sendMail({ to: emp.email, cc: getManagerEmail(emp.manager, emp.team), subject: 'Shoddy incident notification', html: shoddyMarkedEmailHtml({ name: emp.name, week }) });
+        } catch (err) { console.error(`Shoddy notification email failed for ${emp.id}:`, err.message); }
+      }
+    } catch (err) {
+      console.error(`markIncident failed for ${emp.id}:`, err.message);
+      failed.push(emp.name);
+    }
+  }
+
+  try {
+    await sendMail({
+      to: RECIPIENT,
+      subject: `Weekly check-in shoddy marking - ${week}`,
+      html: `<div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;line-height:1.6;">
+        <p>Shoddy marking for the weekly check-in, ${week}: <b>${marked.length}</b> marked of ${rows.length} who had not replied.</p>
+        ${marked.length ? `<p><b>Marked (${marked.length}):</b> ${marked.join(', ')}</p>` : ''}
+        ${failed.length ? `<p style="color:#B91C1C"><b>Marking FAILED (${failed.length}) — needs manual follow-up:</b> ${failed.join(', ')}</p>` : ''}
+        ${skipped.length ? `<p><b>Skipped (${skipped.length}):</b> ${skipped.join(', ')}</p>` : ''}
+      </div>`,
+    });
+  } catch (err) { console.error('Shoddy summary email failed:', err.message); }
+
+  return { message: `Week ${week}: marked shoddy for ${marked.length} of ${rows.length} non-responders (${failed.length} failed, ${skipped.length} skipped).` };
+}

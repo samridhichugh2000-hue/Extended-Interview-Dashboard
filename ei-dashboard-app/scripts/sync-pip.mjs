@@ -58,6 +58,18 @@ for (const [employeeId, incidents] of byEmployee) {
   updated++;
 }
 
-console.log(`Synced ${rows.length} incidents; ${byEmployee.size} matched tracked employees; ${updated} employee records updated.`);
+// An incident cancelled in RMS stops being returned, so an employee with no incidents left never appears in byEmployee
+// and their old rows / PA-PIP status would stay forever — clear them (keeping dashboard-issued rows, source_id NULL).
+let cleared = 0;
+const stale = (await db.execute('SELECT DISTINCT employee_id FROM pip_status WHERE source_id IS NOT NULL')).rows
+  .map((r) => r.employee_id).filter((id) => !byEmployee.has(id) && knownIds.has(id));
+for (const employeeId of stale) {
+  await db.execute({ sql: 'DELETE FROM pip_status WHERE employee_id = ? AND source_id IS NOT NULL', args: [employeeId] });
+  const open = (await db.execute({ sql: 'SELECT type, comment FROM pip_status WHERE employee_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1', args: [employeeId] })).rows[0];
+  await db.execute({ sql: 'UPDATE employees SET status = ?, hr_note = ? WHERE id = ?', args: [open ? (open.type === 'PIP' ? 'PIP Issued' : 'PA Issued') : 'In Progress', open ? open.comment : null, employeeId] });
+  cleared++;
+}
+
+console.log(`Synced ${rows.length} incidents; ${byEmployee.size} matched tracked employees; ${updated} employee records updated${cleared ? `; ${cleared} cleared (no longer in RMS)` : ''}.`);
 const check = await db.execute("SELECT id, name, status FROM employees WHERE status != 'In Progress' ORDER BY status");
 for (const row of check.rows) console.log(' ', row.id, row.name, row.status);

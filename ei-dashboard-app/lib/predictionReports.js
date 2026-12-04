@@ -45,6 +45,23 @@ function runningPaPip(e, todayIso) {
   }) ? (want === 'PIP' ? 'PIP Issued' : 'PA Issued') : null;
 }
 
+// The current PA/PIP case behind e.status (the open one, else the latest of that type), with its from / to dates as Koenig lists them.
+function currentPaPip(e) {
+  const want = e.status === 'PIP Issued' ? 'PIP' : e.status === 'PA Issued' ? 'PA' : null;
+  if (!want) return null;
+  const recs = (e.pipHistory || []).filter((p) => p.type === want)
+    .sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || String(displayDateToIso(b.issuedOn)).localeCompare(String(displayDateToIso(a.issuedOn))));
+  const r = recs[0];
+  return r ? { type: want, from: r.issuedOn || '', to: r.reviewBy || '' } : { type: want, from: '', to: '' };
+}
+const paPipCols = (e) => { const r = currentPaPip(e); return r ? [r.type, r.from || '—', r.to || '—'] : ['', '', '']; };
+// Name cell for the email tables: the name with the PA/PIP window under it.
+const nameCell = (e, extra = '') => {
+  const r = currentPaPip(e);
+  const line = r ? `<div style="font-size:11px;color:#7F3F00;margin-top:2px">${esc(r.type)}: ${esc(r.from || '—')} → ${esc(r.to || '—')}</div>` : '';
+  return cell(`${esc(e.name)}${line}`, extra);
+};
+
 const LEVELS = {
   Sales: { high: -9, watch: -6 },   // High concern ≤ −9, Watch ≤ −6, else OK
   Trainer: { high: -9, watch: -4 }, // High concern ≤ −9, Watch ≤ −4, else OK
@@ -61,6 +78,12 @@ const DISPLAY = {
   'No emails sent (low email activity)': 'Low email activity',
   'Zero assignments since joining, including future': 'Zero assignments since joining',
 };
+// A stable column name for a parameter whose label carries live data ("Utilization 36% (3-mo avg)", "4 confirmed SCs in the last 30 days", ...).
+const paramKey = (n) => (/^Utilization/.test(n) ? 'Utilization (3-month average)'
+  : /^(No )?SC utilization/.test(n) ? 'SC utilization (last month)'
+  : /SCs? in the last 30 days|^Zero SCs/.test(n) ? 'SCs in the last 30 days'
+  : /^True NR last 60 days/.test(n) ? 'True NR (last 60 days)'
+  : n);
 const fmtPts = (p) => (p > 0 ? `+${r1(p)}` : p < 0 ? `-${r1(-p)}` : '0');
 const wiBr = (sc) => (!sc || sc.noScore ? '' : `(${fmtPts(sc.wi)})`); // scores are always shown in brackets with their sign
 
@@ -244,6 +267,13 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   const last = dateIdx(T) - 1; // last completed month
   const extras = {};
   const checked = [];
+  {
+    const lad = (w) => { const r = lowActivityDays(e, w, since, T); return r && r.total ? r : null; };
+    const rr = lad('rms'), em = lad('email'), mt = lad('meeting');
+    extras.rmsLowPct = rr ? r1((rr.flagged / rr.total) * 100) : null;
+    extras.emailNoPct = em ? r1((em.flagged / em.total) * 100) : null;
+    extras.meetingAttPct = mt ? r1(((mt.total - mt.flagged) / mt.total) * 100) : null;
+  }
 
   // --- new signals first (they lead the reasons) ---
   if (team === 'Trainer') {
@@ -350,6 +380,11 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
         return `${MON_TITLE[i % 12]}${i === last + 1 ? ' (so far)' : ''}: True NR ${t ? '₹' + r1(Number(t.trueNr) / 1e5) + ' L' : 'n/a'}, NR ${n ? '₹' + r1(Number(n.nr) / 1e5) + ' L' : 'n/a'}`;
       }).filter(Boolean).join(' | ');
       checked.unshift({ name: 'True NR vs NR (before salary & marketing cost)', status: 'Information', value: line || 'no NR data on file' });
+      extras.nrMonths = idxs.map((i) => {
+        const t = (e.trueNrDetails || []).find((d) => keyIdx(d.month) === i && Number.isFinite(Number(d.trueNr)));
+        const n = (e.nrMonthlyDetails || []).find((d) => keyIdx(d.month) === i && Number.isFinite(Number(d.nr)));
+        return { label: `${MON_TITLE[i % 12]}${i === last + 1 ? ' (so far)' : ''}`, trueL: t ? r1(Number(t.trueNr) / 1e5) : null, nrL: n ? r1(Number(n.nr) / 1e5) : null };
+      });
     }
     // True NR direction (display only, not scored): last completed month vs the one before, with the current month so far for context.
     {
@@ -384,8 +419,8 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
   if (sa) { extras.targetNote = sa.note; extras.targetPct = sa.curPct; }
   const wiNoEmail = r1(clean.filter((p) => p.label !== (DISPLAY['Weekly progress email not received'] || 'Weekly progress email not received')).reduce((s, p) => s + p.pts, 0));
   const allParams = [
-    ...display.map((p) => ({ name: p.label, value: p.data || '', pts: p.pts, status: p.setAside ? 'Set aside (not counted)' : p.pts < 0 ? 'Negative' : p.pts > 0 ? 'Positive' : 'Zero points' })),
-    ...checked.map((c) => ({ name: c.name, value: c.value, pts: 0, status: c.status })),
+    ...display.map((p) => ({ key: paramKey(p.label), name: p.label, value: p.data || '', pts: p.pts, status: p.setAside ? 'Set aside (not counted)' : p.pts < 0 ? 'Negative' : p.pts > 0 ? 'Positive' : 'Zero points' })),
+    ...checked.map((c) => ({ key: paramKey(c.name), name: c.name, value: c.value, pts: 0, status: c.status })),
   ];
   return { noScore: false, checked, allParams, wi, wiNoEmail, emailSoft: team === 'Trainer', parts: clean, display, hardNeg: hardTotal < 0, extras, achieved: !!sa };
 }
@@ -422,8 +457,9 @@ const breakdownText = (sc) => {
 const reasonText = (sc) => (sc && !sc.noScore ? sc.parts.filter((p) => p.pts < 0).sort((a, b) => 0).map((p) => `${p.label} (${fmtPts(p.pts)})`).join('; ') : '');
 
 // ---------- evidence bullets (what the PA Algo fired on) ----------
-function evidenceText(e, algo) {
-  const bullets = [];
+// The PA Algo rules that fired for a person, one item per rule: { key (stable column name), text }.
+function evidenceItems(e, algo) {
+  const items = [];
   const mon = (m) => String(m).slice(0, 3);
   const bracket = (ev, n, col) => { const rows = (ev.rows || []).slice(-n); return rows.length ? ` [${rows.map((r) => `${mon(r[0])} ${r[col]}`).join(', ')}]` : ''; };
   for (const ev of algo.evidence || []) {
@@ -431,22 +467,30 @@ function evidenceText(e, algo) {
     const summary = ev.summary || '';
     let m;
     if (e.team === 'Trainer') {
-      if (/^Main Trainer assignments/.test(label)) { bullets.push(`Main-trainer assignments: ${summary}`); continue; }
-      if ((m = /^Utilization .* — trailing (\d+) days/.exec(label))) { bullets.push(`Utilization, last ${m[1]} days: ${summary}${bracket(ev, 6, 3)}`); continue; }
-      if ((m = /^Negative-feedback assignments — trailing (\d+) days/.exec(label))) { bullets.push(`Negative-feedback assignments, last ${m[1]} days: ${summary}`); continue; }
+      if (/^Main Trainer assignments/.test(label)) { items.push({ key: 'Main Trainer assignments', text: summary }); continue; }
+      if ((m = /^Utilization .* — trailing (\d+) days/.exec(label))) { items.push({ key: 'Utilization rule', text: `last ${m[1]} days: ${summary}${bracket(ev, 6, 3)}` }); continue; }
+      if ((m = /^Negative-feedback assignments — trailing (\d+) days/.exec(label))) { items.push({ key: 'Negative-feedback assignments', text: `last ${m[1]} days: ${summary}` }); continue; }
     } else {
       if (/^Most recent SCs on file/.test(label)) {
-        bullets.push(`Zero SCs in last 30 days — ${/^No SCs on file at all/.test(summary) ? summary : `Most recent SC: ${(ev.rows && ev.rows[0] && ev.rows[0][1]) || summary}`}`);
+        items.push({ key: 'Zero SCs in last 30 days', text: /^No SCs on file at all/.test(summary) ? summary : `Most recent SC: ${(ev.rows && ev.rows[0] && ev.rows[0][1]) || summary}` });
         continue;
       }
-      if (/^True NR since joining/.test(label)) { bullets.push(`True NR since joining below the bar: ${summary}${bracket(ev, 4, 1)}`); continue; }
-      if (/^True NR — trailing 3 months/.test(label)) { bullets.push(`Negative True NR over last 3 months: ${summary}${bracket(ev, 4, 1)}`); continue; }
-      if (/^NR — trailing 12 months/.test(label)) { bullets.push(`Avg NR, last 12 months, below the bar: ${summary}${bracket(ev, 4, 1)}`); continue; }
-      if (/^NR — all months since joining/.test(label)) { bullets.push(`Avg NR since joining below the bar: ${summary}${bracket(ev, 4, 1)}`); continue; }
+      if (/^True NR since joining/.test(label)) { items.push({ key: 'True NR since joining', text: `${summary}${bracket(ev, 4, 1)}` }); continue; }
+      if (/^True NR — trailing 3 months/.test(label)) { items.push({ key: 'True NR, last 3 months', text: `${summary}${bracket(ev, 4, 1)}` }); continue; }
+      if (/^NR — trailing 12 months/.test(label)) { items.push({ key: 'Avg NR, last 12 months', text: `${summary}${bracket(ev, 4, 1)}` }); continue; }
+      if (/^NR — all months since joining/.test(label)) { items.push({ key: 'Avg NR since joining', text: `${summary}${bracket(ev, 4, 1)}` }); continue; }
     }
-    bullets.push(summary ? `${label}: ${summary}` : label);
+    items.push({ key: label || 'Other', text: summary || label });
   }
-  return bullets.map((b) => `• ${b}`).join(String.fromCharCode(10));
+  return items;
+}
+const EV_BULLET = {
+  'Main Trainer assignments': 'Main-trainer assignments: ', 'Utilization rule': 'Utilization, ', 'Negative-feedback assignments': 'Negative-feedback assignments, ',
+  'Zero SCs in last 30 days': 'Zero SCs in last 30 days — ', 'True NR since joining': 'True NR since joining below the bar: ', 'True NR, last 3 months': 'Negative True NR over last 3 months: ',
+  'Avg NR, last 12 months': 'Avg NR, last 12 months, below the bar: ', 'Avg NR since joining': 'Avg NR since joining below the bar: ',
+};
+function evidenceText(e, algo) {
+  return evidenceItems(e, algo).map((i) => `• ${EV_BULLET[i.key] ?? (i.key + ': ')}${i.text}`).join(String.fromCharCode(10));
 }
 
 // ---------- pools ----------
@@ -518,7 +562,7 @@ function trainerPart1Rows(data, now) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const curUtil = utilByMonth(e, cur.idx);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell({ ...p })}</tr>`;
+    return `<tr>${nameCell(e, fill)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(curUtil)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell({ ...p })}</tr>`;
   });
 }
 function mainLast60(e, now) {
@@ -531,7 +575,7 @@ function trainerPart2Rows(list, data, label30) {
     const e = p.e;
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(breakdownText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${nameCell(e)}${c(e.manager || '—')}${c(tenureText(e, data.now))}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(p.sc.extras?.util3 ?? '')}${c(breakdownText(p.sc) || '—')}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
@@ -541,7 +585,7 @@ function salesPart1Rows(data) {
     const fill = rowFill(p);
     const c = (v) => cell(v == null ? '' : esc(v), fill);
     const m = salesFacts(e, data.now);
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell(p)}</tr>`;
+    return `<tr>${nameCell(e, fill)}${c(e.manager || '—')}${c(p.algo.band)}${cell(nl(evidenceText(e, p.algo)), fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(wiBr(p.sc))}${c(completeWi(p))}${levelCell(p)}</tr>`;
   });
 }
 function salesFacts(e, now) {
@@ -562,7 +606,7 @@ function salesPart2Rows(list, data) {
     const c = (v, extra = '') => cell(v == null ? '' : esc(v), extra);
     const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
     const x = p.sc.extras || {};
-    return `<tr>${c(e.name)}${c(e.manager || '—')}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c(x.targetStatus || '')}${cell(esc(breakdownText(p.sc) || '—') + (p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : ''))}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
+    return `<tr>${nameCell(e)}${c(e.manager || '—')}${c(wiBr(p.sc))}${c(forecastLabel(p), lvFill)}${c(x.sc30 ?? '')}${c(x.tnrAvgL ?? '')}${c(x.bookedL ?? '')}${c(x.targetStatus || '')}${cell(esc(breakdownText(p.sc) || '—') + (p.peerNote ? `<div style="font-size:11px;color:#1F3864;margin-top:4px"><b>Peers:</b> ${esc(p.peerNote)}</div>` : ''))}${c(firedIds.has(e.id) ? 'Yes' : 'No')}</tr>`;
   });
 }
 
@@ -656,10 +700,11 @@ export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
 // ---------- rendering: the Excel attachment (one tab, same layout as before) ----------
 function fillCell(cellRef, hex) { cellRef.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + hex } }; }
 
-async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1Note, part2Heads, part2Rows, part2Intro, weights, extra) {
+async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1Note, part2Heads, part2Rows, part2Intro, weights, extra, style = {}) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('PA Algo and Prediction');
-  const head = (row) => { row.eachCell((c) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fillCell(c, '3F4A8A'); c.alignment = { wrapText: true, vertical: 'top' }; }); };
+  const head = (row) => { row.eachCell((c, i) => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fillCell(c, (style.headColors && style.headColors(i)) || '3F4A8A'); c.alignment = { wrapText: true, vertical: 'top', horizontal: style.centerFrom && i >= style.centerFrom ? 'center' : 'left' }; }); };
+  const applyCells = (row, r) => { for (const x of r.cells || []) { const c = row.getCell(x.col); if (x.fill) fillCell(c, x.fill); if (x.note) c.note = { texts: [{ text: x.note.slice(0, 600) }] }; if (x.numFmt) c.numFmt = x.numFmt; if (style.centerFrom && x.col >= style.centerFrom) c.alignment = { horizontal: 'center', vertical: 'top' }; } };
   ws.addRow([title]).font = { bold: true, size: 14 };
   ws.addRow([intro]);
   ws.addRow([]);
@@ -668,7 +713,8 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
   for (const r of part1Rows) {
     const row = ws.addRow(r.values);
     row.eachCell({ includeEmpty: true }, (c) => { c.alignment = { wrapText: true, vertical: 'top' }; if (r.rowFill) fillCell(c, r.rowFill); });
-    if (r.levelCol) { const c = row.getCell(r.levelCol); if (LEVEL_FILL[r.level]) fillCell(c, LEVEL_FILL[r.level]); }
+    if (r.levelCol) { for (const lc of [].concat(r.levelCol)) { const c = row.getCell(lc); if (LEVEL_FILL[r.level]) fillCell(c, LEVEL_FILL[r.level]); } }
+    applyCells(row, r);
   }
   ws.addRow([part1Note]);
   ws.addRow([]);
@@ -678,7 +724,8 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
   for (const r of part2Rows) {
     const row = ws.addRow(r.values);
     row.eachCell({ includeEmpty: true }, (c) => { c.alignment = { wrapText: true, vertical: 'top' }; });
-    if (LEVEL_FILL[r.level]) fillCell(row.getCell(r.levelCol), LEVEL_FILL[r.level]);
+    if (r.levelCol) { for (const lc of [].concat(r.levelCol)) { if (LEVEL_FILL[r.level]) fillCell(row.getCell(lc), LEVEL_FILL[r.level]); } }
+    applyCells(row, r);
   }
   if (weights) {
     ws.addRow([]);
@@ -692,8 +739,9 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
     }
   }
   const widths = Math.max(part1Heads.length, part2Heads.length);
-  ws.columns.forEach((col, i) => { col.width = [24, 10, 22, 18, 16, 60, 12, 12, 12, 14, 14, 14, 40][i] || 16; });
-  for (let i = ws.columns.length; i < widths; i++) ws.getColumn(i + 1).width = 16;
+  ws.columns.forEach((col, i) => { col.width = (style.widths || [24, 10, 22, 18, 16, 60, 12, 12, 12, 14, 14, 14, 40])[i] || (style.defaultWidth || 16); });
+  for (let i = ws.columns.length; i < widths; i++) ws.getColumn(i + 1).width = style.defaultWidth || 16;
+  if (style.freezeCols) ws.views = [{ state: 'frozen', xSplit: style.freezeCols }];
   ws.getRow(1).alignment = { wrapText: false };
   if (extra) extra(wb);
   return Buffer.from(await wb.xlsx.writeBuffer());
@@ -701,7 +749,7 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
 
 // One easy-to-read tab: every parameter for every person, one row each (filterable), with its value, points and status.
 function addAllParamsSheet(wb, people) {
-  const ws = wb.addWorksheet('All parameters');
+  const ws = wb.addWorksheet('All parameters (detail)');
   ws.addRow(['Every Worry Index parameter for every person (suggested weights): the value behind it, the points, and why. Nothing is left out: zero and unscored parameters are listed too. Filter by employee, level or status.']).font = { bold: true };
   ws.addRow([]);
   const hr = ws.addRow(['Employee', 'Emp ID', 'Manager', 'Level', 'Suggested WI', 'Parameter', 'Value / data', 'Points', 'Status']);
@@ -726,56 +774,104 @@ function addAllParamsSheet(wb, people) {
   ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: 9 } };
 }
 
+// The same column layout for both parts of the Excel main tab: identity and level, the total, then each PA Algo rule in its own column,
+// the key data as numbers (blue), and then one column per Worry Index parameter showing its points. Nothing is packed into one text cell.
+function wideLayout(team, data, now) {
+  const part = data[team];
+  const everyone = [...part.fired, ...part.notOn.filter((p) => !part.fired.includes(p))];
+  const scored = everyone.filter((p) => p.sc && !p.sc.noScore);
+  const fd = forecastDay(now); const mUp = upMonths(now);
+  // parameter columns: every parameter anyone has, most-used first
+  const counts = new Map();
+  for (const p of scored) for (const r of p.sc.allParams || []) { if (r.status === 'Information') continue; counts.set(r.key, (counts.get(r.key) || 0) + (r.pts ? 1 : 0)); }
+  const paramKeys = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
+  // PA Algo rule columns
+  const ruleCount = new Map();
+  for (const p of part.fired) for (const i of evidenceItems(p.e, p.algo)) ruleCount.set(i.key, (ruleCount.get(i.key) || 0) + 1);
+  const ruleKeys = [...ruleCount.keys()].sort((a, b) => ruleCount.get(b) - ruleCount.get(a) || a.localeCompare(b));
+  const nrMonths = team === 'Sales' ? ((scored.find((p) => p.sc.extras?.nrMonths) || {}).sc?.extras?.nrMonths || []) : [];
+  const dataCols = [
+    ['Low RMS days %', (x) => x.rmsLowPct], ['No-email days %', (x) => x.emailNoPct], ['Meeting attendance % of days', (x) => x.meetingAttPct],
+    ...(team === 'Trainer' ? [['Utilization, 3-month avg %', (x) => x.util3], ['SC utilization, last month %', (x) => x.scUtilLast]] : []),
+    ...nrMonths.flatMap((m, i) => [[`True NR ${m.label} ₹L`, (x) => x.nrMonths?.[i]?.trueL], [`NR before salary & mktg ${m.label} ₹L`, (x) => x.nrMonths?.[i]?.nrL]]),
+  ];
+  let infoHeads, infoVals;
+  if (team === 'Trainer') {
+    const { m3, cur } = trainerMonths(now);
+    infoHeads = [...m3.map((m) => `Util ${m.name} %`), `Util ${cur.name} % (booked so far)`];
+    infoVals = (e) => [...m3.map((m) => utilByMonth(e, m.idx)), utilByMonth(e, cur.idx)];
+  } else {
+    infoHeads = ['SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)'];
+    infoVals = (e, p) => { const m = salesFacts(e, now); return [m.sc30, m.lastSc, m.tnr3, m.booked, p.sc.extras?.targetStatus || '']; };
+  }
+  const lead = ['Employee', 'Emp ID', 'Manager', team === 'Trainer' ? 'Salary tier' : 'Region', 'Tenure (PA Algo band)', 'Level (suggested)', 'Suggested WI today (total)', `Prediction for ${fd} (30 days ahead)`, 'Complete WI today (dashboard, all signals)', 'Also on PA Algo today?', 'PA/PIP', 'PA/PIP from', 'PA/PIP to'];
+  const tailHeads = team === 'Sales' ? ['Peers — same-country True NR comparison', 'NR status'] : [];
+  const heads = [...lead, ...infoHeads, ...ruleKeys.map((k) => `PA Algo rule: ${k}`), ...dataCols.map((d) => d[0]), ...paramKeys, ...tailHeads];
+  const nLead = lead.length, nInfo = infoHeads.length, nRule = ruleKeys.length, nData = dataCols.length;
+  const dataFrom = nLead + nInfo + nRule + 1, paramFrom = dataFrom + nData;
+  const FILL = { Negative: 'F8CBAD', Positive: 'E2EFDA', 'Set aside (not counted)': 'D9D9D9' };
+  const firedIds = new Set(part.fired.map((p) => p.e.id));
+  const mkRow = (p, isFired) => {
+    const e = p.e; const x = p.sc.extras || {}; const noScore = p.sc.noScore;
+    const items = isFired ? evidenceItems(e, p.algo) : [];
+    const byKey = new Map(items.map((i) => [i.key, i.text]));
+    const lvl = noScore ? p.level : p.level;
+    const values = [e.name, e.id, e.manager || '—', team === 'Trainer' ? (TIER[p.algo.tier] || p.algo.tier || '') : (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()),
+      `${tenureText(e, now)} (${p.algo.band})`, lvl, noScore ? '' : p.sc.wi, forecastLabel(p), e.score == null ? '' : r1(e.score), isFired || firedIds.has(e.id) ? 'Yes' : 'No', ...paPipCols(e),
+      ...infoVals(e, p), ...ruleKeys.map((k) => byKey.get(k) ?? ''), ...dataCols.map((d) => d[1](x) ?? ''), ...paramKeys.map(() => ''),
+      ...(team === 'Sales' ? [p.peerNote || '', x.nrStatus || ''] : [])];
+    const cells = [{ col: 7, numFmt: '+0.##;-0.##;0' }, ...dataCols.map((_, i) => ({ col: dataFrom + i, fill: 'DDEBF7' }))];
+    if (!noScore) for (const r of p.sc.allParams || []) {
+      if (r.status === 'Information') continue;
+      const col = paramFrom + paramKeys.indexOf(r.key);
+      const noData = r.status === 'No data on file' || r.status === 'Not tracked yet';
+      values[col - 1] = noData ? 'n/a' : r.pts;
+      cells.push({ col, numFmt: '+0.##;-0.##;0', fill: FILL[r.status], note: `${r.name}\n${r.status}${r.value ? '\n' + r.value : ''}` });
+    }
+    return { values, rowFill: isFired && p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: [6, 8], cells };
+  };
+  const widths = [26, 10, 20, 14, 22, 14, 13, 24, 14, 10, ...infoHeads.map(() => 14), ...ruleKeys.map(() => 42), ...dataCols.map(() => 13), ...paramKeys.map(() => 13), ...tailHeads.map(() => 60)];
+  const style = { widths, defaultWidth: 13, centerFrom: dataFrom, freezeCols: 2, headColors: (i) => (i >= dataFrom && i < paramFrom ? '2E75B6' : i >= paramFrom && i < paramFrom + paramKeys.length ? '548235' : null) };
+  return { heads, fired: part.fired.map((p) => mkRow(p, true)), notOn: part.notOn.map((p) => mkRow(p, false)), style, everyone, nRule, paramCount: paramKeys.length };
+}
+
 export async function buildTrainerWorkbook(data) {
-  const now = data.now; const t = data.Trainer; const { m3, cur } = trainerMonths(now);
-  const d30 = shortDate(t.T30); const fd = forecastDay(now);
-  const p1 = t.fired.map((p) => {
-    const e = p.e;
-    const showReason = p.level === 'High concern' || p.level === 'Watch';
-    const levelText = p.sc.noScore ? p.level : `${p.level} — ${breakdownText(p.sc)}`;
-    return { values: [e.name, e.id, e.manager || '—', TIER[p.algo.tier] || p.algo.tier || '', p.algo.band, evidenceText(e, p.algo), ...m3.map((m) => utilByMonth(e, m.idx)), utilByMonth(e, cur.idx), p.sc.noScore ? '' : p.sc.wi, completeWi(p), levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 13 };
-  });
-  const firedIds = new Set(t.fired.map((p) => p.e.id));
-  const p2 = t.notOn.map((p) => ({ values: [p.e.name, p.e.id, p.e.manager || '—', tenureText(p.e, now), p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), p.sc.extras?.util3 ?? '', breakdownText(p.sc) || '—', firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 6 }));
+  const now = data.now; const t = data.Trainer;
+  const d30 = shortDate(t.T30);
+  const w = wideLayout('Trainer', data, now);
   return workbook(
     `Trainers — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
-    `Part 1: every active trainer the PA Algo fires for today (same rules as the dashboard's Trainer PA Algo screen; Assistant Technical Managers, maternity cases and resigned employees excluded), with the data behind it. Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: trainers NOT on a running PA/PIP, scored with the suggested Trainer Worry Index weights today and 30 days before (${d30}).`,
+    `Part 1: every active trainer the PA Algo fires for today (same rules as the dashboard's Trainer PA Algo screen; Assistant Technical Managers, maternity cases and resigned employees excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: trainers NOT on a running PA/PIP, scored with the suggested Trainer Worry Index weights today and 30 days before (${d30}). Both parts use the same columns: level and total, then each PA Algo rule, the key numbers (blue), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
     '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
-    ['Employee', 'Emp ID', 'Manager', 'Salary tier', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI today (re-weighted)', 'Complete WI today (dashboard, all signals)', 'Level (suggested) — total score and breakdown'],
-    p1,
-    'Utilization = SC + Non-SC hours as on the dashboard. Highlighted = PA/PIP running today. Current-month utilization counts hours already scheduled.',
-    ['Employee', 'Emp ID', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
-    p2,
+    w.heads,
+    w.fired,
+    'Utilization = SC + Non-SC hours as on the dashboard. Highlighted = PA/PIP running today. Current-month utilization counts hours already scheduled. The PA Algo rule columns are filled in Part 1 only.',
+    w.heads,
+    w.notOn,
     { title: `2. Prediction — trainers not on a running PA/PIP, suggested Worry Index`, text: 'Levels: High concern = −9 or below, Watch = −4 to −9, OK = above −4. Suggested Trainer weights: utilization over the last 3 completed months — 6 months and over: below 30% −6, 30–40% −3; 2–6 months: below 15% −6, 15–25% −3; first 2 months: not penalised; tech calls converted and polls 0; course marking capped at +5; negative delivery feedback −2 each; manager feedback below average −2; the rest as on the dashboard. Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): the suggested score had 35% of the cases that got a PA/PIP on High concern or Watch, against 15% of those that did not. Early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.' },
     { note: 'Suggested score = the sum of these points per trainer, counted from the end of the training month. Levels: High concern = −9 or below, Watch = −9 to −4, OK = above −4. Utilization is judged by tenure.', rows: TRAINER_WEIGHT_ROWS },
-    (wb) => addAllParamsSheet(wb, [...t.notOn, ...t.fired.filter((p) => !t.notOn.includes(p))])
+    (wb) => addAllParamsSheet(wb, w.everyone),
+    w.style
   );
 }
 
 export async function buildSalesWorkbook(data) {
   const now = data.now; const s = data.Sales;
-  const d30 = shortDate(s.T30); const fd = forecastDay(now);
-  const mUp = upMonths(now);
-  const p1 = s.fired.map((p) => {
-    const e = p.e; const m = salesFacts(e, now);
-    const showReason = p.level === 'High concern' || p.level === 'Watch';
-    const levelText = (p.sc.noScore ? p.level : `${p.level} — ${breakdownText(p.sc)}`) + (p.peerNote ? ` | Peers: ${p.peerNote}` : '') + (p.sc.extras?.targetStatus ? ` | NR status: ${p.sc.extras.nrStatus || 'no True NR data'} | Target status: ${p.sc.extras.targetStatus}` : '');
-    return { values: [e.name, e.id, e.manager || '—', (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()), p.algo.band, evidenceText(e, p.algo), m.sc30, m.lastSc, m.tnr3, m.booked, p.sc.noScore ? '' : p.sc.wi, completeWi(p), levelText], rowFill: p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: 13 };
-  });
-  const firedIds = new Set(s.fired.map((p) => p.e.id));
-  const p2 = s.notOn.map((p) => { const x = p.sc.extras || {}; return { values: [p.e.name, p.e.id, p.e.manager || '—', p.sc.noScore ? '' : p.sc.wi, forecastLabel(p), x.sc30 ?? '', x.tnrAvgL ?? '', x.bookedL ?? '', x.targetStatus || '', (breakdownText(p.sc) || '—') + (p.peerNote ? ` | Peers: ${p.peerNote}` : ''), firedIds.has(p.e.id) ? 'Yes' : 'No'], level: p.level, levelCol: 5 }; });
+  const d30 = shortDate(s.T30); const mUp = upMonths(now);
+  const w = wideLayout('Sales', data, now);
   return workbook(
     `Sales — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
-    `Part 1: every active salesperson the PA Algo fires for today (same list as the dashboard's Sales PA Algo screen: ASMs and maternity cases excluded), with the data behind it. Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: salespeople NOT on a running PA/PIP, scored with the suggested Worry Index weights today and 30 days before (${d30}). Quarter targets are not used.`,
+    `Part 1: every active salesperson the PA Algo fires for today (same list as the dashboard's Sales PA Algo screen: ASMs and maternity cases excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: salespeople NOT on a running PA/PIP, scored with the suggested Worry Index weights today and 30 days before (${d30}). Quarter targets are not used. Both parts use the same columns: level and total, then each PA Algo rule, the key numbers (blue, including True NR and NR before salary and marketing cost), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
     '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
-    ['Employee', 'Emp ID', 'Manager', 'Region', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${mUp} ₹L`, 'Suggested WI today (re-weighted)', 'Complete WI today (dashboard, all signals)', 'Level (suggested) — total score and breakdown'],
-    p1,
-    `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today.`,
-    ['Employee', 'Emp ID', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)', 'Also on PA Algo today?'],
-    p2,
+    w.heads,
+    w.fired,
+    `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today. The PA Algo rule columns are filled in Part 1 only.`,
+    w.heads,
+    w.notOn,
     { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
     null,
-    (wb) => addAllParamsSheet(wb, [...s.notOn, ...s.fired.filter((p) => !s.notOn.includes(p))])
+    (wb) => addAllParamsSheet(wb, w.everyone),
+    w.style
   );
 }
 

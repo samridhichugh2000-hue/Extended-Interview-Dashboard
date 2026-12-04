@@ -20,6 +20,10 @@
       "schedule": "30 12 * * 3"
     },
     {
+      "path": "/api/sync/weeklyshoddy",
+      "schedule": "30 13 * * 5"
+    },
+    {
       "path": "/api/sync/eisnapshot",
       "schedule": "30 17 * * *"
     },
