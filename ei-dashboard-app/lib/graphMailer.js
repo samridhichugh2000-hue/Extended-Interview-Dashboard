@@ -1,4 +1,5 @@
 import { graphFetch } from './graphAuth.js';
+import { applyMailBlocklist } from './mailBlocklist.js';
 
 const SENDER_EMAIL = process.env.GRAPH_SENDER_EMAIL;
 const INTERNAL_DOMAIN = 'koenig-solutions.com';
@@ -74,6 +75,7 @@ export async function getSentExternalSummary(email, fromIso, toIso) {
 // `sendAs` is the address shown in From when it differs from the mailbox the mail goes out of (e.g.
 // HR@koenig-solutions.com, which Graph can't open as a mailbox, sent through a mailbox that has Send As on it).
 export async function sendMail({ to, cc, subject, html, attachments, from, sendAs }) {
+  ({ to, cc } = applyMailBlocklist({ to, cc }));
   const mailbox = from || SENDER_EMAIL;
   const toList = (Array.isArray(to) ? to : [to]).map((address) => ({ emailAddress: { address } }));
   const ccList = cc ? (Array.isArray(cc) ? cc : [cc]).map((address) => ({ emailAddress: { address } })) : [];
@@ -152,6 +154,7 @@ export async function findLatestSentThread({ subjectNeedles, recipient, from }) 
 // replied to never blocks the send — it falls back to a fresh email and says
 // so in the result: { threaded: boolean, repliedTo?: subject }.
 export async function sendMailInThread({ to, cc, subject, html, subjectNeedles, recipient, from, sendAs }) {
+  ({ to, cc } = applyMailBlocklist({ to, cc }));
   const mailbox = from || SENDER_EMAIL;
   const base = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}`;
   const asList = (v) => (v ? (Array.isArray(v) ? v : [v]) : []).map((address) => ({ emailAddress: { address } }));
