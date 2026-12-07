@@ -265,3 +265,6 @@ CREATE TABLE IF NOT EXISTS job_runs (
   message TEXT,
   ran_at TEXT NOT NULL          -- ISO timestamp of the last attempt
 );
+
+-- Approved maternity leave (start/end recorded once by the low-activity sync, lib/maternityLeave.js). Anyone whose leave covers today is left out of the weekly check-ins and cannot be issued a PA/PIP.
+CREATE TABLE IF NOT EXISTS maternity_leaves (employee_id TEXT PRIMARY KEY, start_date TEXT NOT NULL, end_date TEXT NOT NULL, recorded_at TEXT NOT NULL);

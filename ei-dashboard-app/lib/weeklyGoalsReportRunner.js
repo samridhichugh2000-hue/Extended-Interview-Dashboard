@@ -139,6 +139,8 @@ export async function buildWeeklyGoalsReport({ week, overrides } = {}) {
   }
 
   const sections = Object.fromEntries(GROUPS.map((g) => [g.key, { responded: [], noResponse: [], skipped: [], notSent: [] }]));
+  const { onMaternityIds } = await import('./maternityLeave.js');
+  const onMaternity = await onMaternityIds(db);
   for (const e of emps) {
     const key = groupOf(e);
     const sec = sections[key];
@@ -146,6 +148,7 @@ export async function buildWeeklyGoalsReport({ week, overrides } = {}) {
     const prev = get(e.id, lastWeek);
     if (received(r)) { sec.responded.push({ e, r, prev }); continue; }
     if (r) { sec.noResponse.push({ e, r, prev }); continue; }
+    if (onMaternity.has(e.id)) continue; // on maternity leave: no check-in was due
     // No check-in was sent this week. A trainer on 40+ SC hours is skipped on purpose; for the team
     // sections everyone is expected, so a missing row is listed as "not sent". For NJ / PA-PIP a
     // missing row simply means that person was not due a check-in (no longer an NJ, PA/PIP window over).

@@ -93,8 +93,13 @@ async function sendCheckIns({ db, week, employees, questionsByTeam, baseUrl, sub
   let skippedSent = 0;
   let skippedNoEmail = 0;
   let skippedNoQuestions = 0;
+  let skippedMaternity = 0;
+  // On approved maternity leave today (start/end recorded once, see lib/maternityLeave.js): no check-in.
+  const { onMaternityIds } = await import('./maternityLeave.js');
+  const onMaternity = await onMaternityIds(db);
   const toSend = [];
   for (const emp of employees) {
+    if (onMaternity.has(emp.id)) { skippedMaternity++; continue; }
     if (alreadySent.has(emp.id)) { skippedSent++; continue; }
     if (!emp.email) { skippedNoEmail++; continue; }
     const q = questionsForEmployee(emp, questionsByTeam);
@@ -131,7 +136,7 @@ async function sendCheckIns({ db, week, employees, questionsByTeam, baseUrl, sub
     }
   });
 
-  return { sent, total: employees.length, skippedSent, skippedNoEmail, skippedNoQuestions, sendErrors };
+  return { sent, total: employees.length, skippedSent, skippedNoEmail, skippedNoQuestions, skippedMaternity, sendErrors };
 }
 
 // Trainer-only — a trainer scheduled for 40+ 'SC' (Scheduled Class) hours
@@ -187,7 +192,7 @@ export async function sendWeeklyReports() {
     htmlFor: initialEmailHtml,
   });
 
-  return { message: `Sent ${r.sent} of ${r.total} eligible active NJs for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}, ${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Sent ${r.sent} of ${r.total} eligible active NJs for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}${r.skippedMaternity ? `, ${r.skippedMaternity} on maternity leave` : ''},${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
 }
 
 // A PA/PIP case counts as "ongoing" only if today falls inside its own
@@ -260,7 +265,7 @@ export async function sendPaPipWeeklyCheckIns() {
     htmlFor: paPipEmailHtml,
   });
 
-  return { message: `Sent ${r.sent} of ${r.total} employees with an ongoing PA/PIP window for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}, ${skippedLapsed} excluded — PA/PIP flagged active in Koenig but window already lapsed, ${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Sent ${r.sent} of ${r.total} employees with an ongoing PA/PIP window for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}${r.skippedMaternity ? `, ${r.skippedMaternity} on maternity leave` : ''},${skippedLapsed} excluded — PA/PIP flagged active in Koenig but window already lapsed, ${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
 }
 
 // Employees added to the weekly check-in by id regardless of tenure or
@@ -313,5 +318,5 @@ export async function sendExtraWeeklyCheckIns() {
     htmlFor: (args) => (isNj(args.emp) ? initialEmailHtml(args) : paPipEmailHtml(args)),
   });
 
-  return { message: `Sent ${r.sent} of ${r.total} extra-list employees for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}, ${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Sent ${r.sent} of ${r.total} extra-list employees for ${week} (${r.skippedSent} already sent, ${r.skippedNoEmail} no email on file${r.skippedNoQuestions ? `, ${r.skippedNoQuestions} no questions for team` : ''}${r.skippedMaternity ? `, ${r.skippedMaternity} on maternity leave` : ''},${skippedFullyBooked} Trainers skipped — 40+ SC hours scheduled this week${r.sendErrors ? `, ${r.sendErrors} send errors — will retry next run` : ''}).` };
 }

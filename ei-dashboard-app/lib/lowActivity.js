@@ -115,6 +115,15 @@ export const MEDICAL_LEAVE_EXEMPT_DAYS = 7;
 export async function approvedLeaveSplit(empNumber, token) {
   const rows = await koenigCall(237, token, { emp_code: String(empNumber) });
   const all = new Set(), counted = new Set();
+  // Approved maternity leaves as {from, to}. Read before the 120-day placeholder cut below,
+  // because a real maternity leave is ~6 months long and would otherwise be thrown away.
+  const maternity = [];
+  for (const r of rows) {
+    if (r.leave_status === 'Approved' && /matern/i.test(r.leave_type || '')) {
+      const from = String(r.from_date).slice(0, 10), to = String(r.to_date).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && to >= from) maternity.push({ from, to });
+    }
+  }
   for (const r of rows) {
     if (r.leave_status !== 'Approved' || /half/i.test(r.leave_type || '') || /^(Work From Home|Travel|Conference|Out Of Office)$/i.test(r.leave_type || '')) continue;
     // Read the calendar date as UTC midnight: parsing the bare string as local time shifted every leave by a day.
@@ -130,7 +139,7 @@ export async function approvedLeaveSplit(empNumber, token) {
       if (!exempt) counted.add(d);
     }
   }
-  return { all, counted };
+  return { all, counted, maternity };
 }
 
 export async function leaveToken(creds) { return koenigToken(creds.userName, creds.userPassword, creds.userRole); }
@@ -235,6 +244,7 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
 
   let ix = 0, noMailbox = 0, failed = 0;
   const updates = [];
+  const maternityEntries = [];
   const tot = { days: 0, rms: 0, email: 0, meeting: 0 };
   async function worker() {
     while (ix < rows.length) {
@@ -250,7 +260,8 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
         if (e.email && emailFromIso) {
           try { sent = await emailDaysSent(e.email, emailFromIso); } catch (err) { if (err.status === 404) noMailbox++; else throw err; }
         }
-        const { all: leaveAll, counted: leaveCountedAll } = await approvedLeaveSplit(num(e.id), lt);
+        const { all: leaveAll, counted: leaveCountedAll, maternity } = await approvedLeaveSplit(num(e.id), lt);
+        maternityEntries.push({ id: e.id, leaves: maternity });
         const weekdaysInWindow = (set) => [...set].filter((d) => d >= windowStart && d <= last && dayOfWeek(d) !== 0 && dayOfWeek(d) !== 6).sort();
         const leave = weekdaysInWindow(leaveAll);
         const leaveCounted = weekdaysInWindow(leaveCountedAll);
@@ -279,6 +290,9 @@ export async function syncLowActivity({ dry = false, full = false, creds, cacheP
         args: [JSON.stringify(u.rms), u.email ? JSON.stringify(u.email) : null, JSON.stringify(u.meeting), JSON.stringify(u.meta), now, u.id],
       })), 'write');
     }
+    // Maternity leave starts/ends, recorded once (see lib/maternityLeave.js).
+    const { recordMaternity } = await import('./maternityLeave.js');
+    await recordMaternity(db, maternityEntries);
   }
   return { message: `Low-activity days for ${updates.length} employees (${failed} failed, ${noMailbox} with no mailbox). New employee-days ${tot.days}: RMS<${LOW_RMS_CLICKS} ${tot.rms}, no email ${tot.email}, no meeting ${tot.meeting}.${dry ? ' Nothing written.' : ''}` };
 }

@@ -117,6 +117,13 @@ export async function POST(request, { params }) {
     return NextResponse.json({ ok: false, error: 'Select a deadline date before saving.' }, { status: 400 });
   }
   try {
+    // Nobody on approved maternity leave is issued a PA/PIP (test sends are unaffected).
+    if (!testMode) {
+      const { isOnMaternity } = await import('../../../../lib/maternityLeave');
+      if (await isOnMaternity(getDb(), id)) {
+        return NextResponse.json({ ok: false, error: 'This employee is on approved maternity leave, so a PA/PIP cannot be issued until she is back.' }, { status: 409 });
+      }
+    }
     // A re-issued or extended PA/PIP goes out as a reply inside the employee's
     // previous PA/PIP email thread (either type — a PA followed by a PIP stays
     // in one thread); with no earlier one it is a fresh email. Test mode only
