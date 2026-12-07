@@ -17,6 +17,10 @@ const DAY = 86400000;
 const MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MON_TITLE = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ML = new Set(PAST_ML.cases.map((c) => c.id));
+// Left out of every prediction report whatever their score (HR instruction).
+const ALWAYS_EXCLUDED = new Set([
+  'EMP3577', // Amit Mishra (Trainer) - HR instruction, 2026-12-07
+]);
 const r1 = (n) => Math.round(n * 10) / 10;
 
 // ---------- small helpers ----------
@@ -52,7 +56,12 @@ function currentPaPip(e) {
   const recs = (e.pipHistory || []).filter((p) => p.type === want)
     .sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || String(displayDateToIso(b.issuedOn)).localeCompare(String(displayDateToIso(a.issuedOn))));
   const r = recs[0];
-  return r ? { type: want, from: r.issuedOn || '', to: r.reviewBy || '' } : { type: want, from: '', to: '' };
+  if (!r) return { type: want, from: '', to: '' };
+  // Only a PA/PIP whose window touches the current month is shown; one from an earlier month (Feb, Nov, ...) gets no dates.
+  const month = istDateString(new Date()).slice(0, 7);
+  const from = displayDateToIso(r.issuedOn), to = displayDateToIso(r.reviewBy);
+  if (from && to && (from.slice(0, 7) > month || to.slice(0, 7) < month)) return null;
+  return { type: want, from: r.issuedOn || '', to: r.reviewBy || '' };
 }
 const paPipCols = (e) => { const r = currentPaPip(e); return r ? [r.type, r.from || '—', r.to || '—'] : ['', '', '']; };
 // Name cell for the email tables: the name with the PA/PIP window under it.
@@ -506,7 +515,7 @@ function utilByMonth(e, idx) {
 }
 
 export async function buildReportData({ now = new Date(), employees, excludeIds = [] } = {}) {
-  const skip = new Set(excludeIds); // people HR asked to leave out of a particular send
+  const skip = new Set([...excludeIds, ...ALWAYS_EXCLUDED]); // people HR asked to leave out of a particular send
   const all = (employees || (await getEmployees())).filter((e) => !skip.has(e.id));
   const todayIso = istDateString(now);
   const T = now;
