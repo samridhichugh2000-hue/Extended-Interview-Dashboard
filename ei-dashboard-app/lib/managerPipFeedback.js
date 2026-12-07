@@ -48,6 +48,32 @@ export function reporteeNoun(items) {
   return 'employees';
 }
 
+const DAY = 86400000;
+const parseDay = (v) => { const d = v && new Date(v); return d && !isNaN(d) ? d : null; };
+const mondayOf = (d) => { const m = new Date(d); m.setHours(0, 0, 0, 0); m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m; };
+
+// When the person's CURRENT continuous PA/PIP case began. An extension or re-issue (or a PA turning into a PIP)
+// that starts within a week of the previous window ending counts as the same case, so it never restarts the wait.
+export function pipCaseStart(pipRows, today) {
+  const rows = pipRows.map((r) => ({ s: parseDay(r.issued_on), e: parseDay(r.review_by) })).filter((r) => r.s && r.e);
+  let cur = rows.filter((r) => r.s <= today && today <= r.e).sort((a, b) => a.s - b.s)[0];
+  if (!cur) return null;
+  let start = cur.s;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const r of rows) if (r.s < start && r.e >= start - 7 * DAY) { start = r.s; moved = true; }
+  }
+  return start;
+}
+
+// The first week after the week the case began is skipped: the first request goes out two Mondays after
+// the issue week, so the manager has at least 8 days of real behaviour to comment on.
+export function firstRequestDue(caseStart, today) {
+  return today >= new Date(mondayOf(caseStart).getTime() + 14 * DAY);
+}
+
+export const REQUEST_SUBJECT = 'Action needed: Weekly PA/PIP feedback submission';
+
 export function requestEmailHtml({ managerName, items, week }) {
   const rows = items.map((i) => `<li style="margin-bottom:10px;"><b>${esc(i.name)}</b> (${esc(i.type)})<br/><a href="${i.link}" style="color:#4f46e5;">Give feedback on ${esc(i.name)}</a></li>`).join('');
   return `
@@ -94,12 +120,14 @@ export async function sendManagerPipFeedbackRequests() {
   const onMaternity = await onMaternityIds(db);
   const already = new Set((await db.execute({ sql: 'SELECT employee_id FROM manager_pip_feedback WHERE week = ?', args: [week] })).rows.map((r) => r.employee_id));
 
-  let skippedLapsed = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0;
+  let skippedLapsed = 0, skippedFirstWeek = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0;
   const byManager = new Map();
   for (const e of candidates) {
     const type = e.status === 'PIP Issued' ? 'PIP' : 'PA';
     if (!hasOngoingPipWindow(pipBy.get(e.id) || [], type, today)) { skippedLapsed++; continue; }
     if (onMaternity.has(e.id)) { skippedMaternity++; continue; }
+    const start = pipCaseStart(pipBy.get(e.id) || [], today);
+    if (start && !firstRequestDue(start, today)) { skippedFirstWeek++; continue; }
     if (already.has(e.id)) { skippedSent++; continue; }
     const email = getManagerEmail(e.manager, e.team);
     if (!email) { noManager++; continue; }
@@ -112,7 +140,7 @@ export async function sendManagerPipFeedbackRequests() {
     try {
       await sendMail({
         to: email,
-        subject: `Weekly PA/PIP progress - feedback needed for ${items.length} employee${items.length === 1 ? '' : 's'} of your team`,
+        subject: REQUEST_SUBJECT,
         html: requestEmailHtml({ managerName, week, items: items.map((i) => ({ ...i, link: `${baseUrl}/manager-respond/${i.token}` })) }),
       });
     } catch (err) {
@@ -128,7 +156,7 @@ export async function sendManagerPipFeedbackRequests() {
     managersSent++; peopleSent += items.length;
   }
 
-  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedMaternity} on maternity leave, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedFirstWeek} in their first week (skipped), ${skippedMaternity} on maternity leave, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
 }
 
 const VERDICT_TO_RATING = { improving: 'above average', partly: 'average', 'not improving': 'below average' };
