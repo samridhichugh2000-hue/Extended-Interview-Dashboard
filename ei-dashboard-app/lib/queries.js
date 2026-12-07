@@ -6,7 +6,7 @@ import { computeSignalReport, computeWorryScore, trendNoteFor, isScoredEmployee 
 import { getIsoWeek, isWeekOver } from './weekUtils.js';
 import { getManagerEmail } from './managerDirectory.js';
 import { computeTrainerPaAlgoFlag, computeSalesPaAlgoFlag } from './paAlgo.js';
-import { getWeeklyManagerEntries, mergeWeeklyIntoFeedback } from './managerPipFeedback.js';
+import { getWeeklyManagerEntries, mergeWeeklyIntoFeedback, ensureManagerPipTable } from './managerPipFeedback.js';
 
 // A 'Pending' response for a week that has fully passed reads as 'Overdue' —
 // derived live at read time rather than stored, same "derive, don't
@@ -371,6 +371,31 @@ export async function getWeeklyResponses(week) {
     aiReason: r.ai_rating_reason || null,
     q1: r.q1, a1: r.a1, q2: r.q2, a2: r.a2, q3: r.q3 || null, a3: r.a3 || null, attachmentName: r.attachment_name || null,
   }));
+}
+
+// Manager PA/PIP feedback (lib/managerPipFeedback.js) for one week, for the Reports screen. A read failure returns [].
+export async function getManagerPipResponses(week) {
+  try {
+    const db = getDb();
+    await ensureManagerPipTable(db);
+    const res = await db.execute({
+      sql: `SELECT m.*, e.name, e.team, e.status AS emp_status FROM manager_pip_feedback m
+            JOIN employees e ON e.id = m.employee_id
+            WHERE m.week = ? AND m.sent_at IS NOT NULL
+            ORDER BY e.name ASC`,
+      args: [week],
+    });
+    return res.rows.map((r) => ({
+      name: r.name, team: r.team, status: r.emp_status, manager: r.manager_name,
+      sent: r.sent_at, received: r.received_at || '—',
+      state: effectiveState(r.week, r.state),
+      rating: r.ai_rating || null, reason: r.ai_rating_reason || null,
+      q1: r.q1, a1: r.a1, q2: r.q2, a2: r.a2,
+    }));
+  } catch (err) {
+    console.error('Manager PA/PIP responses read failed:', err.message);
+    return [];
+  }
 }
 
 // For the public /respond/[token] page — looked up directly by token, no

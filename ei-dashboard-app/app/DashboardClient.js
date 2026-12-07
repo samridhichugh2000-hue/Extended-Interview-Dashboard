@@ -640,7 +640,7 @@ function MissingFilterChips({ defs, active, onToggle }) {
   );
 }
 
-export default function DashboardClient({ employees, responses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary }) {
+export default function DashboardClient({ employees, responses, mgrResponses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary }) {
   const [screen, setScreen] = useState('overview');
   const [papipTab, setPapipTab] = useState('cases');
   const [dept, setDept] = useState('Sales');
@@ -663,7 +663,7 @@ export default function DashboardClient({ employees, responses, week, newJoiners
           {screen === 'worryindex' && <WorryIndex employees={employees} filter={filter} setFilter={setFilter} setModal={setModal} />}
           {screen === 'analysis' && <AnalysisPanel employees={employees} setModal={setModal} csmSeasonality={csmSeasonality} />}
           {screen === 'graphcalls' && <GraphCalls meetings={graphMeetings} employees={employees} filter={filter} setFilter={setFilter} />}
-          {screen === 'reports' && <Reports employees={employees} responses={responses} week={week} filter={filter} setFilter={setFilter} />}
+          {screen === 'reports' && <Reports employees={employees} responses={responses} mgrResponses={mgrResponses || []} week={week} filter={filter} setFilter={setFilter} />}
         </div>
       </div>
       {modal && <EmployeeModal emp={modal} onClose={() => setModal(null)} />}
@@ -4665,7 +4665,8 @@ function GraphMeetingModal({ meeting: m, onClose }) {
   );
 }
 
-function Reports({ employees, responses, week, filter, setFilter }) {
+function Reports({ employees, responses, mgrResponses, week, filter, setFilter }) {
+  const [mgrExpanded, setMgrExpanded] = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [emailPreview, setEmailPreview] = useState(false);
   const [toast, setToast] = useState(null);
@@ -4812,6 +4813,48 @@ function Reports({ employees, responses, week, filter, setFilter }) {
                     <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 10 }}>
                       <div className="mono" style={{ fontSize: 10.5, color: '#6366F1', marginBottom: 3 }}>AI rating: {r.ai}/5</div>
                       <div style={{ fontSize: 12.5, color: '#8A90A8', lineHeight: 1.5, fontStyle: 'italic' }}>{r.aiReason}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ ...card, overflow: 'hidden' }}>
+        <div style={{ padding: '15px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <span className="disp" style={{ fontSize: 15, fontWeight: 600 }}>Manager PA/PIP feedback · {week}</span>
+          <span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>sent Mondays to managers of people on PA/PIP · click a row to read →</span>
+        </div>
+        {!mgrResponses.length && <div style={{ padding: '18px', fontSize: 12.5, color: '#6E7488' }}>No manager PA/PIP feedback requested yet for {week}.</div>}
+        {mgrResponses.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q)).map((r) => {
+          const canExpand = r.state === 'Received';
+          const key = r.name + '|' + r.manager;
+          const open = mgrExpanded === key;
+          const st = r.state === 'Overdue' ? STATUS['PIP Issued'] : r.state === 'Received' ? STATUS['Confirmed'] : STATUS['In Progress'];
+          return (
+            <div key={key} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+              <div className={canExpand ? 'hoverrow' : ''} onClick={() => canExpand && setMgrExpanded(open ? null : key)} style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr .8fr 1fr 1fr', padding: '13px 18px', alignItems: 'center', fontSize: 13, cursor: canExpand ? 'pointer' : 'default' }}>
+                <span style={{ fontWeight: 600 }}>{r.name}{r.status ? <span style={{ marginLeft: 8, fontSize: 10.5, color: '#6E7488', fontWeight: 400 }}>{r.status}</span> : null}</span>
+                <span style={{ color: '#8A90A8', fontSize: 12 }}>Mgr: {r.manager || '—'}</span>
+                <span style={{ color: '#8A90A8', fontSize: 12 }}>{r.received}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{r.state}</span>
+                <span style={{ textAlign: 'right', fontSize: 12, color: '#A8AEC4' }}>AI rating: <span style={{ color: st.color }}>{r.rating || '—'}</span>{canExpand && <span style={{ marginLeft: 8, color: '#6E7488' }}>{open ? '▲' : '▼'}</span>}</span>
+              </div>
+              {open && canExpand && (
+                <div style={{ padding: '4px 18px 16px 18px', background: 'rgba(255,255,255,0.02)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div>
+                    <div className="mono" style={{ fontSize: 10.5, color: '#6366F1', marginBottom: 3 }}>{r.q1}</div>
+                    <div style={{ fontSize: 13, color: '#C7CBDA', lineHeight: 1.5 }}>{r.a1}</div>
+                  </div>
+                  <div>
+                    <div className="mono" style={{ fontSize: 10.5, color: '#6366F1', marginBottom: 3 }}>{r.q2}</div>
+                    <div style={{ fontSize: 13, color: '#C7CBDA', lineHeight: 1.5 }}>{r.a2}</div>
+                  </div>
+                  {r.reason && (
+                    <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 10 }}>
+                      <div className="mono" style={{ fontSize: 10.5, color: '#6366F1', marginBottom: 3 }}>AI rating: {r.rating}</div>
+                      <div style={{ fontSize: 12.5, color: '#8A90A8', lineHeight: 1.5, fontStyle: 'italic' }}>{r.reason}</div>
                     </div>
                   )}
                 </div>

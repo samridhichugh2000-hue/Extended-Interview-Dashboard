@@ -1,5 +1,5 @@
 import DashboardClient from './DashboardClient';
-import { getEmployees, getWeeklyResponses, getGraphMeetings, slimEmployeesForClient, attachExternalMeetingDates } from '../lib/queries';
+import { getEmployees, getWeeklyResponses, getManagerPipResponses, getGraphMeetings, slimEmployeesForClient, attachExternalMeetingDates } from '../lib/queries';
 import { getNewJoiners } from '../lib/koenigApi';
 import { getIsoWeek } from '../lib/weekUtils';
 import { getFailedJobRuns, getFeedRuns } from '../lib/jobStatus';
@@ -21,9 +21,10 @@ function sixMonthsAgo() {
 export default async function Page() {
   const { from, to } = sixMonthsAgo();
   const week = getIsoWeek(new Date());
-  const [employees, responses, rawNewJoiners, failedJobs, graphMeetings, feedRuns] = await Promise.all([
+  const [employees, responses, mgrResponses, rawNewJoiners, failedJobs, graphMeetings, feedRuns] = await Promise.all([
     getEmployees(),
     getWeeklyResponses(week),
+    getManagerPipResponses(week),
     // External API — degrade to an empty list rather than take down the whole
     // dashboard if Koenig is unreachable or its env vars aren't configured.
     getNewJoiners(from, to).catch((err) => {
@@ -61,5 +62,5 @@ export default async function Page() {
   const batchSentAt = await getBatchSentAt(quarterKey(pq)).catch((err) => { console.error('Performance summary state failed:', err.message); return null; });
   const perfSummary = { key: quarterKey(pq), label: quarterLabel(pq), today, dueFrom: reminderDate(pq), batchSentAt };
 
-  return <DashboardClient employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} />;
+  return <DashboardClient employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} mgrResponses={mgrResponses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} />;
 }
