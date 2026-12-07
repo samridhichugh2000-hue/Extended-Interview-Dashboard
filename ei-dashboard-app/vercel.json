@@ -8,6 +8,10 @@
       "schedule": "30 3 * * *"
     },
     {
+      "path": "/api/sync/managerpipfeedback",
+      "schedule": "0 7 * * 1"
+    },
+    {
       "path": "/api/sync/rcfullybooked",
       "schedule": "30 12 * * 0"
     },

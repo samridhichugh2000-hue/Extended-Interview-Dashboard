@@ -2188,11 +2188,11 @@ export const SYNC_RUNNERS = {
     const nj = await sendWeeklyReports();
     const paPip = await sendPaPipWeeklyCheckIns();
     const extra = await sendExtraWeeklyCheckIns();
-    // Caught: a problem with the manager emails must not fail the check-in job that already sent.
-    let mgrMessage;
-    try { mgrMessage = (await (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests()).message; } catch (err) { mgrMessage = `manager PA/PIP feedback request failed: ${err.message}`; }
-    return { message: `${pipMessage} | ${nj.message} | ${paPip.message} | ${extra.message} | ${mgrMessage}` };
+    return { message: `${pipMessage} | ${nj.message} | ${paPip.message} | ${extra.message}` };
   },
+  // Monday 12:30 PM IST (its own cron, 07:00 UTC): ONE email per manager asking for weekly feedback on their PA/PIP
+  // reportees (lib/managerPipFeedback.js). Separate from weeklyreport so the employee check-ins stay at 9 AM.
+  managerpipfeedback: async () => (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests(),
   // Friday: the Weekly Goals Report (commitments vs. updates, ratings, and who has not submitted) to HR@.
   weeklygoalsreport: async () => (await import('./weeklyGoalsReportRunner.js')).sendWeeklyGoalsReport(),
   // 5th of Feb/May/Aug/Nov: reminds Rashi that the quarterly performance-summary email is due (lib/performanceSummaryStore.js).
