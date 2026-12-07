@@ -34,7 +34,16 @@ export async function ensureManagerPipTable(db) {
     ai_rating_reason TEXT
   )`);
   await db.execute('CREATE INDEX IF NOT EXISTS idx_mpf_emp_week ON manager_pip_feedback (employee_id, week)');
+  // group_token: ONE link per manager per week; every reportee row of that manager shares it. Added to a table
+  // that may already exist without it, so check once per process.
+  if (!groupColumnChecked) {
+    const cols = (await db.execute('PRAGMA table_info(manager_pip_feedback)')).rows.map((r) => r.name);
+    if (!cols.includes('group_token')) await db.execute('ALTER TABLE manager_pip_feedback ADD COLUMN group_token TEXT');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_mpf_group ON manager_pip_feedback (group_token)');
+    groupColumnChecked = true;
+  }
 }
+let groupColumnChecked = false;
 
 // What to call the reportees in the email: Trainers -> "trainers", Sales -> "CSMs", everyone else
 // (PT, FM, Recruitment, or a mix of teams under one manager) -> "employees".
@@ -72,21 +81,61 @@ export function firstRequestDue(caseStart, today) {
   return today >= new Date(mondayOf(caseStart).getTime() + 14 * DAY);
 }
 
+// "On PIP (7 Dec 2026 – 4 Jan 2027)" from the person's PA/PIP rows: the window running today if there is one,
+// otherwise the latest of their current type. Dates are printed as stored.
+export function paPipStatusLine(status, pipRows, today = new Date()) {
+  const type = status === 'PIP Issued' ? 'PIP' : status === 'PA Issued' ? 'PA' : null;
+  const rows = (pipRows || []).filter((r) => !type || r.type === type);
+  const day = (v) => { const d = v && new Date(v); return d && !isNaN(d) ? d : null; };
+  const running = rows.find((r) => day(r.issued_on) && day(r.review_by) && day(r.issued_on) <= today && today <= day(r.review_by));
+  const r = running || [...rows].sort((a, b) => (day(b.issued_on) || 0) - (day(a.issued_on) || 0))[0];
+  if (!r) return `On ${type || 'PA/PIP'}`;
+  return `On ${r.type} (${r.issued_on || '?'} – ${r.review_by || '?'})`;
+}
+
+// Sent to the manager (HR in copy) once their feedback is recorded. The AI rating is deliberately not shown.
+// ONE email per submission, with a block per employee the manager answered for.
+// entries: [{ employeeName, statusLine, q1, a1, q2, a2 }]
+export function confirmationEmailHtml({ managerName, entries }) {
+  const block = (e) => `
+      <div style="border-top:1px solid #ddd;margin-top:14px;padding-top:10px;">
+        <p style="margin:0 0 4px;"><b>${esc(e.employeeName)}</b></p>
+        <p style="margin:0 0 8px;"><b>Status:</b> ${esc(e.statusLine)}</p>
+        <p style="margin:0 0 8px;"><b>${esc(e.q1)}</b><br/>${esc(e.a1).split('\n').join('<br/>')}</p>
+        <p style="margin:0;"><b>${esc(e.q2)}</b><br/>${esc(e.a2).split('\n').join('<br/>')}</p>
+      </div>`;
+  return `
+    <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
+      <p>Hi ${esc(managerName || 'there')},</p>
+      <p>Thanks - your PA/PIP feedback has been recorded for the following:</p>
+      ${entries.map(block).join('')}
+      <p style="margin-top:18px;">Best regards,<br/>EI Dashboard</p>
+    </div>`;
+}
+
+// "PA/PIP feedback recorded - Vishakha Dhonde" for one person, "... - 3 trainers" for several.
+export function confirmationSubject(entries) {
+  return `PA/PIP feedback recorded - ${entries.length === 1 ? entries[0].employeeName : `${entries.length} ${reporteeNoun(entries)}`}`;
+}
+
 export const REQUEST_SUBJECT = 'Action needed: Weekly PA/PIP feedback submission';
 
-export function requestEmailHtml({ managerName, items, week }) {
-  const rows = items.map((i) => `<li style="margin-bottom:10px;"><b>${esc(i.name)}</b> (${esc(i.type)})<br/><a href="${i.link}" style="color:#4f46e5;">Give feedback on ${esc(i.name)}</a></li>`).join('');
+// ONE link per manager (link): the page lists every reportee below with the two questions each.
+export function requestEmailHtml({ managerName, items, link }) {
+  const rows = items.map((i) => `<li style="margin-bottom:4px;"><b>${esc(i.name)}</b> (${esc(i.type)})</li>`).join('');
   return `
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi ${esc(managerName || 'there')},</p>
       <p>The following ${reporteeNoun(items)} in your team are currently on a PA/PIP. Please share a short update on each (it takes about two minutes per person):</p>
       <ul style="padding-left:18px;">${rows}</ul>
-      <p>Each link asks two short questions:</p>
+      <p><a href="${link}" style="display:inline-block;background:#6366F1;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;">Submit your feedback</a></p>
+      <p style="color:#666;font-size:12.5px;">If the button doesn't work, use this link: ${link}</p>
+      <p>For each person you will be asked two short questions:</p>
       <ol style="padding-left:18px;">
         <li>${MANAGER_PIP_QUESTIONS.q1}</li>
         <li>${MANAGER_PIP_QUESTIONS.q2}</li>
       </ol>
-      <p><b>Strictly submit your feedback via the links above.</b></p>
+      <p><b>Strictly submit your feedback via the link above.</b></p>
       <p>Best regards,<br/>EI Dashboard</p>
     </div>`;
 }
@@ -137,11 +186,12 @@ export async function sendManagerPipFeedbackRequests() {
 
   let managersSent = 0, peopleSent = 0, sendErrors = 0;
   for (const [email, { managerName, items }] of byManager) {
+    const groupToken = genToken();
     try {
       await sendMail({
         to: email,
         subject: REQUEST_SUBJECT,
-        html: requestEmailHtml({ managerName, week, items: items.map((i) => ({ ...i, link: `${baseUrl}/manager-respond/${i.token}` })) }),
+        html: requestEmailHtml({ managerName, items, link: `${baseUrl}/manager-respond/${groupToken}` }),
       });
     } catch (err) {
       sendErrors++;
@@ -150,8 +200,8 @@ export async function sendManagerPipFeedbackRequests() {
     }
     const now = new Date().toISOString();
     await db.batch(items.map((i) => ({
-      sql: `INSERT INTO manager_pip_feedback (employee_id, week, manager_name, manager_email, token, state, sent_at, q1, q2) VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, ?)`,
-      args: [i.id, week, managerName, email, i.token, now, MANAGER_PIP_QUESTIONS.q1, MANAGER_PIP_QUESTIONS.q2],
+      sql: `INSERT INTO manager_pip_feedback (employee_id, week, manager_name, manager_email, token, group_token, state, sent_at, q1, q2) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)`,
+      args: [i.id, week, managerName, email, i.token, groupToken, now, MANAGER_PIP_QUESTIONS.q1, MANAGER_PIP_QUESTIONS.q2],
     })), 'write');
     managersSent++; peopleSent += items.length;
   }
