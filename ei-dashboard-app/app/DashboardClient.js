@@ -4668,7 +4668,7 @@ function GraphMeetingModal({ meeting: m, onClose }) {
 function Reports({ employees, responses, mgrResponses, week, filter, setFilter }) {
   const [mgrExpanded, setMgrExpanded] = useState(null);
   const [mgrState, setMgrState] = useState(null);
-  const [mgrRating, setMgrRating] = useState(null);
+  const [section, setSection] = useState('checkin');
   const [expanded, setExpanded] = useState(null);
   const [emailPreview, setEmailPreview] = useState(false);
   const [toast, setToast] = useState(null);
@@ -4757,6 +4757,16 @@ function Reports({ employees, responses, mgrResponses, week, filter, setFilter }
 
       {emailPreview && <EmailPreviewModal onClose={() => setEmailPreview(false)} week={week} />}
       {report15Preview && <Report15PreviewModal onClose={() => setReport15Preview(false)} />}
+      <div style={{ display: 'flex', gap: 10 }}>
+        {[['checkin', 'Weekly check-in', responses.filter((r) => r.active !== false).length], ['manager', 'Manager feedback', mgrResponses.length]].map(([k, label, n]) => {
+          const on = section === k;
+          return (
+            <div key={k} onClick={() => setSection(k)} className="disp" style={{ cursor: 'pointer', flex: 1, textAlign: 'center', border: `1px solid ${on ? 'rgba(99,102,241,0.55)' : 'rgba(255,255,255,0.1)'}`, background: on ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: on ? '#FFFFFF' : '#9BA1B8', borderRadius: 12, padding: '12px 16px', fontSize: 14, fontWeight: 600 }}>
+              {label} <span className="mono" style={{ fontSize: 11, opacity: 0.7, marginLeft: 6 }}>{n}</span>
+            </div>
+          );
+        })}
+      </div>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
         <input
           value={search}
@@ -4767,15 +4777,17 @@ function Reports({ employees, responses, mgrResponses, week, filter, setFilter }
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {stateTabs.map((s) => {
-          const on = stateFilter === s;
+          const cur = section === 'checkin' ? stateFilter : mgrState;
+          const setCur = section === 'checkin' ? setStateFilter : setMgrState;
+          const on = cur === s;
           return (
-            <div key={s} onClick={() => setStateFilter(on ? null : s)} style={{ cursor: 'pointer', border: `1px solid ${on ? 'rgba(99,102,241,0.45)' : 'rgba(255,255,255,0.1)'}`, background: on ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: on ? '#FFFFFF' : '#9BA1B8', borderRadius: 999, padding: '8px 16px', fontSize: 13 }}>
+            <div key={s} onClick={() => setCur(on ? null : s)} style={{ cursor: 'pointer', border: `1px solid ${on ? 'rgba(99,102,241,0.45)' : 'rgba(255,255,255,0.1)'}`, background: on ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: on ? '#FFFFFF' : '#9BA1B8', borderRadius: 999, padding: '8px 16px', fontSize: 13 }}>
               {s}
             </div>
           );
         })}
       </div>
-      <div style={{ ...card, overflow: 'hidden' }}>
+      {section === 'checkin' && <div style={{ ...card, overflow: 'hidden' }}>
         <div style={{ padding: '15px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
           <span className="disp" style={{ fontSize: 15, fontWeight: 600 }}>Weekly response tracker · {week}</span>
           <span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>click a row to read the response →</span>
@@ -4822,27 +4834,15 @@ function Reports({ employees, responses, mgrResponses, week, filter, setFilter }
             </div>
           );
         })}
-      </div>
-      <div style={{ ...card, overflow: 'hidden' }}>
+      </div>}
+      {section === 'manager' && <div style={{ ...card, overflow: 'hidden' }}>
         <div style={{ padding: '15px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
           <span className="disp" style={{ fontSize: 15, fontWeight: 600 }}>Manager PA/PIP feedback · {week}</span>
           <span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>sent Mondays to managers of people on PA/PIP · click a row to read →</span>
         </div>
         {!mgrResponses.length && <div style={{ padding: '18px', fontSize: 12.5, color: '#6E7488' }}>No manager PA/PIP feedback requested yet for {week}.</div>}
-        {!!mgrResponses.length && (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '12px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
-            {[['state', ['Pending', 'Received', 'Overdue'], mgrState, setMgrState], ['rating', ['above average', 'average', 'below average'], mgrRating, setMgrRating]].map(([k, opts, cur, set]) => opts.map((o) => {
-              const on = cur === o;
-              const n = mgrResponses.filter((r) => (k === 'state' ? r.state : r.rating) === o).length;
-              return (
-                <div key={k + o} onClick={() => set(on ? null : o)} style={{ cursor: 'pointer', border: `1px solid ${on ? 'rgba(99,102,241,0.45)' : 'rgba(255,255,255,0.1)'}`, background: on ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: on ? '#FFFFFF' : '#9BA1B8', borderRadius: 999, padding: '6px 13px', fontSize: 12 }}>
-                  {k === 'rating' ? 'Rated ' : ''}{o} · {n}
-                </div>
-              );
-            }))}
-          </div>
-        )}
-        {mgrResponses.filter((r) => !mgrState || r.state === mgrState).filter((r) => !mgrRating || r.rating === mgrRating).filter((r) => !q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q)).map((r) => {
+        {!!mgrResponses.length && !mgrResponses.some((r) => (!mgrState || r.state === mgrState) && (!q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q))) && <div style={{ padding: '18px', fontSize: 12.5, color: '#6E7488' }}>No responses match this filter.</div>}
+        {mgrResponses.filter((r) => !mgrState || r.state === mgrState).filter((r) => !q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q)).map((r) => {
           const canExpand = r.state === 'Received';
           const key = r.name + '|' + r.manager;
           const open = mgrExpanded === key;
@@ -4877,7 +4877,7 @@ function Reports({ employees, responses, mgrResponses, week, filter, setFilter }
             </div>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 }
