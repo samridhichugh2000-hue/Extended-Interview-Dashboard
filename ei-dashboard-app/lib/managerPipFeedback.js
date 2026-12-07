@@ -15,6 +15,11 @@ export const MANAGER_PIP_QUESTIONS = {
   q2: 'Results expected by when?',
 };
 
+// People nothing may be sent about, even if they are on a PA/PIP (see also MAIL_BLOCKLIST in lib/mailBlocklist.js).
+export const NO_MANAGER_REQUEST_IDS = new Set([
+  'EMP4890', // Ashna Ahluwalia - HR instruction, 2026-12-07
+]);
+
 const genToken = () => randomBytes(24).toString('base64url');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -169,9 +174,11 @@ export async function sendManagerPipFeedbackRequests() {
   const onMaternity = await onMaternityIds(db);
   const already = new Set((await db.execute({ sql: 'SELECT employee_id FROM manager_pip_feedback WHERE week = ?', args: [week] })).rows.map((r) => r.employee_id));
 
-  let skippedLapsed = 0, skippedFirstWeek = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0;
+  let skippedLapsed = 0, skippedFirstWeek = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0, skippedExcluded = 0;
   const byManager = new Map();
   for (const e of candidates) {
+    // Never asked about, whatever their PA/PIP status (HR instruction).
+    if (NO_MANAGER_REQUEST_IDS.has(e.id)) { skippedExcluded++; continue; }
     const type = e.status === 'PIP Issued' ? 'PIP' : 'PA';
     if (!hasOngoingPipWindow(pipBy.get(e.id) || [], type, today)) { skippedLapsed++; continue; }
     if (onMaternity.has(e.id)) { skippedMaternity++; continue; }
@@ -206,7 +213,7 @@ export async function sendManagerPipFeedbackRequests() {
     managersSent++; peopleSent += items.length;
   }
 
-  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedFirstWeek} in their first week (skipped), ${skippedMaternity} on maternity leave, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedFirstWeek} in their first week (skipped), ${skippedMaternity} on maternity leave, ${skippedExcluded} excluded by HR, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
 }
 
 const VERDICT_TO_RATING = { improving: 'above average', partly: 'average', 'not improving': 'below average' };
