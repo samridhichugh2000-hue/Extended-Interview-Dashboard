@@ -4667,6 +4667,8 @@ function GraphMeetingModal({ meeting: m, onClose }) {
 
 function Reports({ employees, responses, mgrResponses, week, filter, setFilter }) {
   const [mgrExpanded, setMgrExpanded] = useState(null);
+  const [mgrState, setMgrState] = useState(null);
+  const [mgrRating, setMgrRating] = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [emailPreview, setEmailPreview] = useState(false);
   const [toast, setToast] = useState(null);
@@ -4827,7 +4829,20 @@ function Reports({ employees, responses, mgrResponses, week, filter, setFilter }
           <span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>sent Mondays to managers of people on PA/PIP · click a row to read →</span>
         </div>
         {!mgrResponses.length && <div style={{ padding: '18px', fontSize: 12.5, color: '#6E7488' }}>No manager PA/PIP feedback requested yet for {week}.</div>}
-        {mgrResponses.filter((r) => !q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q)).map((r) => {
+        {!!mgrResponses.length && (
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '12px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
+            {[['state', ['Pending', 'Received', 'Overdue'], mgrState, setMgrState], ['rating', ['above average', 'average', 'below average'], mgrRating, setMgrRating]].map(([k, opts, cur, set]) => opts.map((o) => {
+              const on = cur === o;
+              const n = mgrResponses.filter((r) => (k === 'state' ? r.state : r.rating) === o).length;
+              return (
+                <div key={k + o} onClick={() => set(on ? null : o)} style={{ cursor: 'pointer', border: `1px solid ${on ? 'rgba(99,102,241,0.45)' : 'rgba(255,255,255,0.1)'}`, background: on ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: on ? '#FFFFFF' : '#9BA1B8', borderRadius: 999, padding: '6px 13px', fontSize: 12 }}>
+                  {k === 'rating' ? 'Rated ' : ''}{o} · {n}
+                </div>
+              );
+            }))}
+          </div>
+        )}
+        {mgrResponses.filter((r) => !mgrState || r.state === mgrState).filter((r) => !mgrRating || r.rating === mgrRating).filter((r) => !q || r.name.toLowerCase().includes(q) || (r.manager || '').toLowerCase().includes(q)).map((r) => {
           const canExpand = r.state === 'Received';
           const key = r.name + '|' + r.manager;
           const open = mgrExpanded === key;
