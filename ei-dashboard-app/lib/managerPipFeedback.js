@@ -121,7 +121,7 @@ export function confirmationEmailHtml({ managerName, entries }) {
       <p>Hi ${esc(managerName || 'there')},</p>
       <p>Thanks - feedback submitted by you has been recorded.</p>
       ${entries.map(block).join('')}
-      <p style="margin-top:18px;">Best regards,<br/>EI Dashboard</p>
+      <p style="margin-top:18px;">Best Regards,<br/>Team HR</p>
     </div>`;
 }
 
@@ -148,8 +148,29 @@ export function requestEmailHtml({ managerName, items, link }) {
         <li>${MANAGER_PIP_QUESTIONS.q2}</li>
       </ol>
       <p><b>Strictly submit your feedback via the link above.</b></p>
-      <p>Best regards,<br/>EI Dashboard</p>
+      <p>Best Regards,<br/>Team HR</p>
     </div>`;
+}
+
+// Who each person's manager is according to the Koenig PA/PIP API (the manager on the PA/PIP record), by numeric employee code.
+// employees.manager comes from the new-joiners feed and can be stale (Shkelzen Sadiku: "Simone" there, Jasmeet Kaur on his PA).
+// Best effort: on any failure the caller falls back to employees.manager.
+export async function pipApiManagers(today = new Date()) {
+  const out = new Map();
+  try {
+    const { getPipPanelData } = await import('./koenigPipApi.js');
+    const iso = (d) => d.toISOString().slice(0, 10);
+    const rows = await getPipPanelData(iso(new Date(today.getTime() - 400 * 86400000)), iso(today));
+    // Open cases first, then the most recent; the first row per employee wins.
+    rows.sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || String(b.createdOn || '').localeCompare(String(a.createdOn || '')));
+    for (const r of rows) {
+      const key = String(r.empCode);
+      if (r.manager && String(r.manager).trim() && !out.has(key)) out.set(key, String(r.manager).trim());
+    }
+  } catch (err) {
+    console.error('PA/PIP API manager lookup failed, using employees.manager:', err.message);
+  }
+  return out;
 }
 
 // Monday only. One email per manager; one row (and token) per reportee. Send first, record second, so a
@@ -178,6 +199,7 @@ export async function sendManagerPipFeedbackRequests() {
   const pipBy = new Map();
   for (const p of pipRows) { if (!pipBy.has(p.employee_id)) pipBy.set(p.employee_id, []); pipBy.get(p.employee_id).push(p); }
 
+  const pipMgr = await pipApiManagers(today);
   const onMaternity = await onMaternityIds(db);
   const already = new Set((await db.execute({ sql: 'SELECT employee_id FROM manager_pip_feedback WHERE week = ?', args: [week] })).rows.map((r) => r.employee_id));
 
@@ -193,9 +215,13 @@ export async function sendManagerPipFeedbackRequests() {
     const start = pipCaseStart(pipBy.get(e.id) || [], today);
     if (start && !firstRequestDue(start, today)) { skippedFirstWeek++; continue; }
     if (already.has(e.id)) { skippedSent++; continue; }
-    const email = getManagerEmail(e.manager, e.team);
+    // The PA/PIP record's manager first; employees.manager only when that is missing or not in the directory.
+    const apiName = pipMgr.get(String(e.id).replace(/^EMP/i, ''));
+    let mgrName = apiName || e.manager;
+    let email = apiName ? getManagerEmail(apiName, e.team) : null;
+    if (!email) { mgrName = e.manager; email = getManagerEmail(e.manager, e.team); }
     if (!email) { noManager++; continue; }
-    if (!byManager.has(email)) byManager.set(email, { managerName: e.manager, items: [] });
+    if (!byManager.has(email)) byManager.set(email, { managerName: mgrName, items: [] });
     byManager.get(email).items.push({ id: e.id, name: e.name, team: e.team, type, token: genToken() });
   }
 
