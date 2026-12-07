@@ -201,7 +201,7 @@ export async function sendWeeklyReports() {
 // date passed (a case sits "active" indefinitely until someone formally
 // closes it there). issued_on/review_by are display strings like "29 Jan
 // 2026", which Date() parses fine for this day-level comparison.
-function hasOngoingPipWindow(pipRows, wantType, today) {
+export function hasOngoingPipWindow(pipRows, wantType, today) {
   return pipRows.some((r) => {
     if (r.type !== wantType) return false;
     const start = r.issued_on && new Date(r.issued_on);

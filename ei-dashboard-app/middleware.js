@@ -11,7 +11,7 @@ import { NextResponse } from 'next/server';
 // validation outright ("Notification endpoint must respond with 200 OK to
 // validation request"), which is exactly why syncGraphSubscription's
 // createCallRecordsSubscription call has never actually succeeded.
-const PUBLIC_PATHS = ['/respond', '/api/weekly-response', '/api/sync', '/api/graph/callrecords-webhook', '/api/wi-weekly-status'];
+const PUBLIC_PATHS = ['/respond', '/api/weekly-response', '/manager-respond', '/api/manager-feedback-response','/api/sync', '/api/graph/callrecords-webhook', '/api/wi-weekly-status'];
 
 export function middleware(request) {
   const { pathname } = request.nextUrl;

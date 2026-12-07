@@ -2188,7 +2188,10 @@ export const SYNC_RUNNERS = {
     const nj = await sendWeeklyReports();
     const paPip = await sendPaPipWeeklyCheckIns();
     const extra = await sendExtraWeeklyCheckIns();
-    return { message: `${pipMessage} | ${nj.message} | ${paPip.message} | ${extra.message}` };
+    // Caught: a problem with the manager emails must not fail the check-in job that already sent.
+    let mgrMessage;
+    try { mgrMessage = (await (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests()).message; } catch (err) { mgrMessage = `manager PA/PIP feedback request failed: ${err.message}`; }
+    return { message: `${pipMessage} | ${nj.message} | ${paPip.message} | ${extra.message} | ${mgrMessage}` };
   },
   // Friday: the Weekly Goals Report (commitments vs. updates, ratings, and who has not submitted) to HR@.
   weeklygoalsreport: async () => (await import('./weeklyGoalsReportRunner.js')).sendWeeklyGoalsReport(),

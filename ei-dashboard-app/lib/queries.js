@@ -6,6 +6,7 @@ import { computeSignalReport, computeWorryScore, trendNoteFor, isScoredEmployee 
 import { getIsoWeek, isWeekOver } from './weekUtils.js';
 import { getManagerEmail } from './managerDirectory.js';
 import { computeTrainerPaAlgoFlag, computeSalesPaAlgoFlag } from './paAlgo.js';
+import { getWeeklyManagerEntries, mergeWeeklyIntoFeedback } from './managerPipFeedback.js';
 
 // A 'Pending' response for a week that has fully passed reads as 'Overdue' —
 // derived live at read time rather than stored, same "derive, don't
@@ -93,6 +94,10 @@ export async function getEmployees() {
     });
   }
 
+  // Weekly manager PA/PIP answers (lib/managerPipFeedback.js). A read failure must never break the dashboard.
+  let weeklyMgrByEmp = new Map();
+  try { weeklyMgrByEmp = await getWeeklyManagerEntries(db); } catch (err) { console.error('Weekly manager feedback read failed:', err.message); }
+
   return empRes.rows.map((e) => {
     const pip = pipByEmp.get(e.id);
     const base = {
@@ -159,7 +164,8 @@ export async function getEmployees() {
       recruiterInterviewsCount: e.recruiter_interviews_count,
       recruiterInterviewsDetails: e.recruiter_interviews_details ? JSON.parse(e.recruiter_interviews_details) : [],
       mgrFeedbackCount: e.mgr_feedback_count,
-      mgrFeedbackDetails: e.mgr_feedback_details ? JSON.parse(e.mgr_feedback_details) : [],
+      // On a PA/PIP, the weekly manager answers replace Koenig's entries once there is a rated one.
+      mgrFeedbackDetails: mergeWeeklyIntoFeedback(e.mgr_feedback_details ? JSON.parse(e.mgr_feedback_details) : [], weeklyMgrByEmp.get(e.id), e.status === 'PA Issued' || e.status === 'PIP Issued'),
       unrepliedEmailCount: e.unreplied_email_count,
       unrepliedEmailTotal: e.unreplied_email_total,
       unrepliedReviewCount: e.unreplied_review_count,

@@ -268,3 +268,19 @@ CREATE TABLE IF NOT EXISTS job_runs (
 
 -- Approved maternity leave (start/end recorded once by the low-activity sync, lib/maternityLeave.js). Anyone whose leave covers today is left out of the weekly check-ins and cannot be issued a PA/PIP.
 CREATE TABLE IF NOT EXISTS maternity_leaves (employee_id TEXT PRIMARY KEY, start_date TEXT NOT NULL, end_date TEXT NOT NULL, recorded_at TEXT NOT NULL);
+
+-- Weekly manager feedback for people on an ongoing PA/PIP (lib/managerPipFeedback.js): one row per reportee per week, answered by the manager on /manager-respond/<token>. The latest rated answer replaces Koenig's manager-feedback entries for that person in the EI Index.
+CREATE TABLE IF NOT EXISTS manager_pip_feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  employee_id TEXT NOT NULL,
+  week TEXT NOT NULL,
+  manager_name TEXT,
+  manager_email TEXT,
+  token TEXT UNIQUE,
+  state TEXT NOT NULL,          -- Pending | Received
+  sent_at TEXT,
+  received_at TEXT,
+  q1 TEXT, a1 TEXT, q2 TEXT, a2 TEXT, q3 TEXT, a3 TEXT,   -- q3/a3 unused (kept from a first three-question version)
+  ai_rating TEXT,               -- 'above average' (improving) | 'average' (partly) | 'below average' (not improving)
+  ai_rating_reason TEXT
+);

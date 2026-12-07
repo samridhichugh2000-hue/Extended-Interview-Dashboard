@@ -194,6 +194,8 @@ export const WORRY_BANDS = [
 // or a blank/unrated entry).
 const RATING_ALIAS = { 'below average': 'below average', average: 'average', 'above average': 'above average', below: 'below average', satisfactory: 'average', above: 'above average' };
 export function feedbackRating(entry) {
+  // A manager's weekly PA/PIP answer (lib/managerPipFeedback.js) is already rated; its free text is not a Koenig-style survey.
+  if (entry?.source === 'weekly-pip') return RATING_ALIAS[entry.aiRating] || null;
   // The manager's own per-question picks (lib/feedbackStructured.js) outrank
   // the AI read of the free-text comment, including for entries whose stored
   // aiRating was produced before that rule existed.
