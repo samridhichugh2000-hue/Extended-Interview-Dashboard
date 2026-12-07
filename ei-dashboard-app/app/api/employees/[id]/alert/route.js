@@ -119,7 +119,7 @@ export async function POST(request, { params }) {
   try {
     // Nobody on approved maternity leave is issued a PA/PIP (test sends are unaffected).
     if (!testMode) {
-      const { isOnMaternity } = await import('../../../../lib/maternityLeave');
+      const { isOnMaternity } = await import('../../../../../lib/maternityLeave');
       if (await isOnMaternity(getDb(), id)) {
         return NextResponse.json({ ok: false, error: 'This employee is on approved maternity leave, so a PA/PIP cannot be issued until she is back.' }, { status: 409 });
       }
