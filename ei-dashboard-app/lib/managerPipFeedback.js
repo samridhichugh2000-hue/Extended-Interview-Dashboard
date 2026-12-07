@@ -119,7 +119,7 @@ export function confirmationEmailHtml({ managerName, entries }) {
   return `
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi ${esc(managerName || 'there')},</p>
-      <p>Thanks - your PA/PIP feedback has been recorded for the following:</p>
+      <p>Thanks - feedback submitted by you has been recorded.</p>
       ${entries.map(block).join('')}
       <p style="margin-top:18px;">Best regards,<br/>EI Dashboard</p>
     </div>`;
