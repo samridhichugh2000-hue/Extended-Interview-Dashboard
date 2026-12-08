@@ -91,6 +91,7 @@ const DISPLAY = {
 const paramKey = (n) => (/^Utilization/.test(n) ? 'Utilization (3-month average)'
   : /^(No )?SC utilization/.test(n) ? 'SC utilization (last month)'
   : /SCs? in the last 30 days|^Zero SCs/.test(n) ? 'SCs in the last 30 days'
+  : /^Skills marked/.test(n) ? 'Skills marked vs weeks since joining (first 2 months)'
   : /^True NR last 60 days/.test(n) ? 'True NR (last 60 days)'
   : n);
 const fmtPts = (p) => (p > 0 ? `+${r1(p)}` : p < 0 ? `-${r1(-p)}` : '0');
@@ -305,6 +306,17 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     }
   }
 
+  // Trainers in their first 2 months: weeks since joining minus skills marked, -1 for every week short (HR rule, 2026-12-08).
+  const njSkills = team === 'Trainer' && (T - dojDate) / DAY / 30.4 <= 2;
+  if (njSkills) {
+    const wks = Math.floor((T - dojDate) / (7 * DAY));
+    const marked = isToday && e.skillsCount != null ? e.skillsCount : (e.skillsDetails || []).filter((x) => { const d = parseDate(x.skillAvailableDate); return d && d <= T; }).length;
+    const short = Math.max(0, wks - marked);
+    extras.skillsMarked = marked;
+    if (short) add(`Skills marked ${marked} vs ${wks} weeks since joining`, -short, { data: `${marked} skill(s) marked, ${wks} week(s) since joining: ${short} week(s) short (−1 per week; first 2 months only)` });
+    else checked.push({ name: 'Skills marked vs weeks since joining (first 2 months)', status: 'Not triggered', value: `${marked} skill(s) marked, ${wks} week(s) since joining` });
+  }
+
   // --- dashboard signals, re-weighted ---
   for (const s of sigs) {
     const L = s.label;
@@ -341,7 +353,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
       let cnt = null; try { cnt = def.countInWindow(e, win, T); } catch { /* leave blank */ }
       if (cnt != null) value = `${cnt} in ${dmy(win)}–${dmy(T)}`;
     }
-    const zeroWeight = (team === 'Sales' && ['Tech calls', 'Tech calls < 1 per week', 'External meetings < 1 per week'].includes(s.label)) || (team === 'Trainer' && ['Tech calls converted', 'Polls participated', 'Skills count < weeks since joining', 'HR incidents (positive)', 'Zero assignments since joining, including future'].includes(s.label));
+    const zeroWeight = (team === 'Sales' && ['Tech calls', 'Tech calls < 1 per week', 'External meetings < 1 per week'].includes(s.label)) || (team === 'Trainer' && ['Tech calls converted', 'Polls participated', ...(njSkills ? [] : ['Skills count < weeks since joining']), 'HR incidents (positive)', 'Zero assignments since joining, including future'].includes(s.label));
     if (!value && /^Weekly response quality/.test(s.label) && s.status !== 'not-tracked') value = 'no AI-rated weekly responses in the window';
     const status = s.label === 'Days with no meeting attended' ? 'Shown only (no points)' : s.status === 'fired' ? (zeroWeight ? 'Not scored in this report (weight 0)' : 'Zero points')
       : s.status === 'clear' ? 'Not triggered' : s.status === 'no-data' ? 'No data on file' : s.status === 'not-tracked' ? 'Not tracked yet' : 'Not dated, not scored';
@@ -354,8 +366,8 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     const neg = negList.length;
     if (!neg) checked.push({ name: 'Negative HR incidents (4 weeks)', status: 'Not triggered', value: 'none in the last 4 weeks' });
     add('Negative HR incidents (4 weeks)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
-    // SCs in the last 30 days: zero = -15 (nothing else for a low count); +1 for every CONFIRMED SC (quotation status "confirmed").
-    // Cancelled SCs never count (e.scDetails already leaves them out); tentative ones count as raised but earn no point.
+    // SCs in the last 30 days: zero SCs raised = -15; +1 (flat) when 3 or more are CONFIRMED (HR rule, 2026-12-08); otherwise 0.
+    // Cancelled SCs never count (e.scDetails already leaves them out); tentative SCs count as raised (so they avoid the -15) but not toward the 3.
     // People in their first 30 days since joining are never scored (T >= monitor above), so the full last-30-days window is always judged.
     {
       const scFrom = new Date(T.getTime() - 30 * DAY);
@@ -363,9 +375,9 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
       const confirmed = inWin.filter((x) => /^confirmed$/i.test(String(x.quotationStatus || '').trim()));
       const n = inWin.length, c = confirmed.length;
       extras.sc30 = n; extras.sc30Confirmed = c;
-      const pts = n === 0 ? -15 : c;
+      const pts = n === 0 ? -15 : c >= 3 ? 1 : 0;
       const label = n === 0 ? 'Zero SCs in the last 30 days' : `${c} confirmed SC${c === 1 ? '' : 's'} in the last 30 days${n > c ? ` (${n - c} not confirmed)` : ''}`;
-      parts.push({ label, pts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}, ${c} confirmed (zero SCs = −15; +1 for each confirmed SC; cancelled SCs do not count; not applied in the first 30 days since joining)` });
+      parts.push({ label, pts, sc: true, data: `${n} SC(s) raised ${dmy(scFrom)}–${dmy(T)}, ${c} confirmed (zero SCs = −15; 3 or more CONFIRMED SCs = +1; fewer = 0; cancelled SCs do not count; not applied in the first 30 days since joining)` });
     }
     // True NR over the last 60 days only (older months lapse), as an average ₹L per month
     const nrFrom = new Date(Math.max(T.getTime() - 60 * DAY, monitor.getTime()));
@@ -654,7 +666,8 @@ const TRAINER_WEIGHT_ROWS = [
     ['Failure in exam / Passed exam', '−5 / +1', 'same'],
     ['No SC utilization in the last completed month (replaces the main-trainer count and zero-assignments points)', 'zero assignments −1', '0% SC utilization = −3 (not in the first 2 months)'],
     ['Marking course in-house', '+0.5 each', 'capped at +5 in total'],
-    ['Skills count below weeks since joining; positive HR incidents', '−0.5 / +3', 'not counted'],
+    ['Skills marked vs weeks since joining (first 2 months only)', '−0.5 per week short', '−1 per week short (weeks since joining − skills marked; not applied after 2 months)'],
+    ['Positive HR incidents', '+3', 'not counted'],
     ['Leave taken — approved working days of leave per 30 days (maternity/paternity and medical leave over 7 days not counted)', '3–4 days −0.5 · 5–7 −1 · 8–10 −2 · 11+ −3', 'same'],
     ['Tech calls converted; polls participated', '+5 / +0.1', '0'],
     ['Other positives: TBTs requested +1, applied for KGT +1, ideas for improvement +1, F2F attended +1, F2F presenter +0.5; low RMS activity and no emails sent 0 to −2 each', 'as listed', 'same'],
@@ -674,7 +687,7 @@ function salesWeightsSection() {
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
     ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
     ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],
-    ['SCs in the last 30 days (not applied in the first 30 days since joining; cancelled SCs do not count)', 'not scored', 'Zero SCs = −15; +1 for every confirmed SC (quotation status confirmed). No other deduction for a low count'],
+    ['SCs in the last 30 days (not applied in the first 30 days since joining; cancelled SCs do not count)', 'not scored', 'Zero SCs = −15; 3 or more confirmed SCs in the last 30 days = +1 (flat); otherwise 0'],
     ['True NR of the last 60 days, as a monthly average (older months lapse)', 'not scored', 'Past 6 months: below ₹0 = −6, below ₹5 L = −3. First 6 months: below ₹0 = −6, below ₹3 L = −3. Otherwise 0'],
     ['Positive signals: HR incidents (positive) +3, Ideas for improvement +1, Applied for KGT +1, F2F attended +1, F2F presenter +0.5', 'as listed', 'same'],
     ['Low RMS activity; no emails sent', '0 to −2 each', 'same'],
