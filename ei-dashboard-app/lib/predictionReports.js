@@ -64,11 +64,15 @@ function currentPaPip(e) {
   return { type: want, from: r.issuedOn || '', to: r.reviewBy || '' };
 }
 const paPipCols = (e) => { const r = currentPaPip(e); return r ? [r.type, r.from || '—', r.to || '—'] : ['', '', '']; };
-// Name cell for the email tables: the name with the PA/PIP window under it.
+// Country for anyone based outside India (blank for India or when unknown), shown under the name and in its own Excel column.
+const overseasCountry = (e) => { const c = String(e.country || '').trim(); return c && !/^india$/i.test(c) ? c : ''; };
+// Name cell for the email tables: the name with the country (outside India only) and PA/PIP window under it.
 const nameCell = (e, extra = '') => {
   const r = currentPaPip(e);
+  const ctry = overseasCountry(e);
+  const ctryLine = ctry ? `<div style="font-size:11px;color:#1F3864;margin-top:2px">${esc(ctry)}</div>` : '';
   const line = r ? `<div style="font-size:11px;color:#7F3F00;margin-top:2px">${esc(r.type)}: ${esc(r.from || '—')} → ${esc(r.to || '—')}</div>` : '';
-  return cell(`${esc(e.name)}${line}`, extra);
+  return cell(`${esc(e.name)}${ctryLine}${line}`, extra);
 };
 
 const LEVELS = {
@@ -826,7 +830,7 @@ function wideLayout(team, data, now) {
     infoHeads = ['SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${mUp} ₹L`, 'Target status (this quarter)'];
     infoVals = (e, p) => { const m = salesFacts(e, now); return [m.sc30, m.lastSc, m.tnr3, m.booked, p.sc.extras?.targetStatus || '']; };
   }
-  const lead = ['Employee', 'Emp ID', 'Manager', team === 'Trainer' ? 'Salary tier' : 'Region', 'Tenure (PA Algo band)', 'Level (suggested)', 'Suggested WI today (total)', `Prediction for ${fd} (30 days ahead)`, 'Complete WI today (dashboard, all signals)', 'Also on PA Algo today?', 'PA/PIP', 'PA/PIP from', 'PA/PIP to'];
+  const lead = ['Employee', 'Emp ID', 'Manager', team === 'Trainer' ? 'Salary tier' : 'Region', 'Tenure (PA Algo band)', 'Level (suggested)', 'Suggested WI today (total)', `Prediction for ${fd} (30 days ahead)`, 'Complete WI today (dashboard, all signals)', 'Also on PA Algo today?', 'PA/PIP', 'PA/PIP from', 'PA/PIP to', 'Country (outside India)'];
   const tailHeads = team === 'Sales' ? ['Peers — same-country True NR comparison', 'NR status'] : [];
   const heads = [...lead, ...infoHeads, ...ruleKeys.map((k) => `PA Algo rule: ${k}`), ...dataCols.map((d) => d[0]), ...paramKeys, ...tailHeads];
   const nLead = lead.length, nInfo = infoHeads.length, nRule = ruleKeys.length, nData = dataCols.length;
@@ -839,7 +843,7 @@ function wideLayout(team, data, now) {
     const byKey = new Map(items.map((i) => [i.key, i.text]));
     const lvl = noScore ? p.level : p.level;
     const values = [e.name, e.id, e.manager || '—', team === 'Trainer' ? (TIER[p.algo.tier] || p.algo.tier || '') : (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()),
-      `${tenureText(e, now)} (${p.algo.band})`, lvl, noScore ? '' : p.sc.wi, forecastLabel(p), e.score == null ? '' : r1(e.score), isFired || firedIds.has(e.id) ? 'Yes' : 'No', ...paPipCols(e),
+      `${tenureText(e, now)} (${p.algo.band})`, lvl, noScore ? '' : p.sc.wi, forecastLabel(p), e.score == null ? '' : r1(e.score), isFired || firedIds.has(e.id) ? 'Yes' : 'No', ...paPipCols(e), overseasCountry(e),
       ...infoVals(e, p), ...ruleKeys.map((k) => byKey.get(k) ?? ''), ...dataCols.map((d) => d[1](x) ?? ''), ...paramKeys.map(() => ''),
       ...(team === 'Sales' ? [p.peerNote || '', x.nrStatus || ''] : [])];
     const cells = [{ col: 7, numFmt: '+0.##;-0.##;0' }, ...dataCols.map((_, i) => ({ col: dataFrom + i, fill: 'DDEBF7' }))];
@@ -852,7 +856,7 @@ function wideLayout(team, data, now) {
     }
     return { values, rowFill: isFired && p.onStatus ? STATUS_FILL[p.onStatus] : null, level: p.level, levelCol: [6, 8], cells };
   };
-  const widths = [26, 10, 20, 14, 22, 14, 13, 24, 14, 10, ...infoHeads.map(() => 14), ...ruleKeys.map(() => 42), ...dataCols.map(() => 13), ...paramKeys.map(() => 13), ...tailHeads.map(() => 60)];
+  const widths = [26, 10, 20, 14, 22, 14, 13, 24, 14, 10, 13, ...infoHeads.map(() => 14), ...ruleKeys.map(() => 42), ...dataCols.map(() => 13), ...paramKeys.map(() => 13), ...tailHeads.map(() => 60)];
   const style = { widths, defaultWidth: 13, centerFrom: dataFrom, freezeCols: 2, headColors: (i) => (i >= dataFrom && i < paramFrom ? '2E75B6' : i >= paramFrom && i < paramFrom + paramKeys.length ? '548235' : null) };
   return { heads, fired: part.fired.map((p) => mkRow(p, true)), notOn: part.notOn.map((p) => mkRow(p, false)), style, everyone, nRule, paramCount: paramKeys.length };
 }
