@@ -1,6 +1,9 @@
 import { getDb } from './db.js';
 
-const RECIPIENT = 'Samridhi.chugh@koenig-solutions.com';
+// The list of people marked goes to HR; Samridhi stays on cc as before.
+const RECIPIENT = 'HR@koenig-solutions.com';
+const RECIPIENT_CC = 'Samridhi.chugh@koenig-solutions.com';
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function shoddyMarkedEmailHtml({ name, week }) {
   return `
@@ -48,6 +51,7 @@ export async function markWeeklyShoddy() {
   })).rows;
 
   const marked = [];
+  const markedRows = [];
   const failed = [];
   const skipped = [];
   for (const emp of rows) {
@@ -66,6 +70,7 @@ export async function markWeeklyShoddy() {
         args: [new Date().toISOString(), incident?.IncidentId ?? null, emp.rid],
       });
       marked.push(emp.name);
+      markedRows.push(emp);
       // Best effort: the incident is already filed, so a mail failure is not a marking failure.
       if (emp.email) {
         try {
@@ -81,10 +86,12 @@ export async function markWeeklyShoddy() {
   try {
     await sendMail({
       to: RECIPIENT,
+      cc: RECIPIENT_CC,
       subject: `Weekly check-in shoddy marking - ${week}`,
       html: `<div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;line-height:1.6;">
         <p>Shoddy marking for the weekly check-in, ${week}: <b>${marked.length}</b> marked of ${rows.length} who had not replied.</p>
-        ${marked.length ? `<p><b>Marked (${marked.length}):</b> ${marked.join(', ')}</p>` : ''}
+        ${markedRows.length ? `<p><b>Marked shoddy (${markedRows.length}):</b></p>
+        <table style="border-collapse:collapse;"><thead><tr>${['#', 'Employee', 'Team', 'Manager'].map((h) => `<th style="text-align:left;padding:5px 10px;border:1px solid #ddd;background:#f3f4f6;">${h}</th>`).join('')}</tr></thead><tbody>${markedRows.map((e, i) => `<tr>${[i + 1, e.name, e.team, e.manager].map((v) => `<td style="padding:5px 10px;border:1px solid #ddd;">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<p>Nobody was marked this week.</p>'}
         ${failed.length ? `<p style="color:#B91C1C"><b>Marking FAILED (${failed.length}) — needs manual follow-up:</b> ${failed.join(', ')}</p>` : ''}
         ${skipped.length ? `<p><b>Skipped (${skipped.length}):</b> ${skipped.join(', ')}</p>` : ''}
       </div>`,
