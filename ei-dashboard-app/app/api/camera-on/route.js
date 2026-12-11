@@ -1,0 +1,77 @@
+import { NextResponse } from 'next/server';
+import { timingSafeEqual } from 'crypto';
+import { getDb } from '../../../lib/db';
+import { VIDEO_MIN_ATTEND_SECONDS, videoWindowStart } from '../../../lib/videoRules';
+
+export const dynamic = 'force-dynamic';
+
+// Read-only API for sharing: % of Teams meetings with the camera on, per employee.
+// Same rules as the dashboard's camera-on column: Teams group meetings in the trailing
+// 6 calendar months, attended for at least 2 minutes (lib/videoRules.js).
+// Auth: header `x-api-key` (or ?key=) must equal CAMERA_ON_API_SECRET — a separate
+// secret that can only read this.
+//   GET /api/camera-on?empCode=4882          employee code
+//   GET /api/camera-on?employeeId=EMP4882    employee ID (either param takes either form)
+//   GET /api/camera-on?empCode=4882,EMP4883  several at once (comma-separated)
+const same = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); };
+
+// "4882", "emp4882", "EMP4882" -> "EMP4882"
+const toEmployeeId = (raw) => {
+  const s = String(raw).trim().toUpperCase();
+  if (!s) return null;
+  return /^\d+$/.test(s) ? `EMP${s}` : s;
+};
+
+export async function GET(request) {
+  const secret = process.env.CAMERA_ON_API_SECRET;
+  const url = new URL(request.url);
+  const provided = request.headers.get('x-api-key') || url.searchParams.get('key');
+  if (!secret || !same(provided, secret)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+  const raw = [url.searchParams.get('empCode'), url.searchParams.get('employeeId'), url.searchParams.get('id')]
+    .filter(Boolean).join(',');
+  const ids = [...new Set(raw.split(',').map(toEmployeeId).filter(Boolean))];
+  if (!ids.length) return NextResponse.json({ error: 'empCode or employeeId required' }, { status: 400 });
+  if (ids.length > 500) return NextResponse.json({ error: 'At most 500 employees per call' }, { status: 400 });
+
+  const db = getDb();
+  const placeholders = ids.map(() => '?').join(',');
+  const windowStart = videoWindowStart();
+  const [emps, video] = await Promise.all([
+    db.execute({ sql: `SELECT id, name, team FROM employees WHERE id IN (${placeholders})`, args: ids }),
+    db.execute({
+      sql: `SELECT employee_id, COUNT(*) AS meetings, SUM(camera_on) AS camera_on FROM video_meetings
+            WHERE employee_id IN (${placeholders}) AND started_at >= ? AND attended_seconds >= ?
+            GROUP BY employee_id`,
+      args: [...ids, windowStart, VIDEO_MIN_ATTEND_SECONDS],
+    }),
+  ]);
+  const empById = new Map(emps.rows.map((r) => [r.id, r]));
+  const videoById = new Map(video.rows.map((r) => [r.employee_id, r]));
+
+  const results = ids.map((id) => {
+    const emp = empById.get(id);
+    if (!emp) return { employeeId: id, empCode: id.replace(/^EMP/, ''), found: false, error: 'Employee not found' };
+    const v = videoById.get(id);
+    const meetings = Number(v?.meetings || 0);
+    const cameraOn = Number(v?.camera_on || 0);
+    return {
+      employeeId: id,
+      empCode: id.replace(/^EMP/, ''),
+      found: true,
+      name: emp.name,
+      team: emp.team,
+      meetings,
+      cameraOnMeetings: cameraOn,
+      cameraOnPercent: meetings ? Math.round((cameraOn / meetings) * 1000) / 10 : null, // null = no meetings tracked
+    };
+  });
+
+  const meta = { windowStart, minAttendMinutes: VIDEO_MIN_ATTEND_SECONDS / 60 };
+  // One employee asked for -> a single object; several -> a list.
+  if (results.length === 1) {
+    const r = results[0];
+    return NextResponse.json({ ...r, ...meta }, { status: r.found ? 200 : 404 });
+  }
+  return NextResponse.json({ ...meta, results });
+}
