@@ -20,7 +20,7 @@ export const NO_MANAGER_REQUEST_IDS = new Set([
   'EMP4890', // Ashna Ahluwalia - HR instruction, 2026-12-07
 ]);
 
-// Assistant Sales Managers and Assistant Technical Managers are not asked about (HR instruction, 2026-12-07). Same test as the prediction reports.
+// Assistant Sales Managers / Assistant Technical Managers WERE left out of these requests (HR, 2026-12-07); from the next week (2026-12-14) they are asked about like everyone else, so this is no longer used here.
 export function isAsmOrAtm(e) {
   const d = String(e.designation || '').trim().toLowerCase();
   if (d === 'assistant sales manager' || d === 'assistant technical manager') return true;
@@ -203,12 +203,11 @@ export async function sendManagerPipFeedbackRequests() {
   const onMaternity = await onMaternityIds(db);
   const already = new Set((await db.execute({ sql: 'SELECT employee_id FROM manager_pip_feedback WHERE week = ?', args: [week] })).rows.map((r) => r.employee_id));
 
-  let skippedLapsed = 0, skippedFirstWeek = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0, skippedExcluded = 0, skippedAsmAtm = 0;
+  let skippedLapsed = 0, skippedFirstWeek = 0, skippedMaternity = 0, skippedSent = 0, noManager = 0, skippedExcluded = 0;
   const byManager = new Map();
   for (const e of candidates) {
     // Never asked about, whatever their PA/PIP status (HR instruction).
     if (NO_MANAGER_REQUEST_IDS.has(e.id)) { skippedExcluded++; continue; }
-    if (isAsmOrAtm(e)) { skippedAsmAtm++; continue; }
     const type = e.status === 'PIP Issued' ? 'PIP' : 'PA';
     if (!hasOngoingPipWindow(pipBy.get(e.id) || [], type, today)) { skippedLapsed++; continue; }
     if (onMaternity.has(e.id)) { skippedMaternity++; continue; }
@@ -247,7 +246,7 @@ export async function sendManagerPipFeedbackRequests() {
     managersSent++; peopleSent += items.length;
   }
 
-  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedFirstWeek} in their first week (skipped), ${skippedMaternity} on maternity leave, ${skippedExcluded} excluded by HR, ${skippedAsmAtm} ASM/ATM, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
+  return { message: `Manager PA/PIP feedback for ${week}: ${managersSent} manager emails covering ${peopleSent} people (${skippedSent} already sent, ${skippedLapsed} PA/PIP window lapsed, ${skippedFirstWeek} in their first week (skipped), ${skippedMaternity} on maternity leave, ${skippedExcluded} excluded by HR, ${noManager} with no manager email${sendErrors ? `, ${sendErrors} send errors — will retry next run` : ''}).` };
 }
 
 const VERDICT_TO_RATING = { improving: 'above average', partly: 'average', 'not improving': 'below average' };
