@@ -29,6 +29,7 @@ const SHODDY_EXEMPT_IDS = [
 // PA/PIP, the extra list and their reportees, i.e. exactly who the Monday sends cover) and has not replied gets a shoddy
 // marked in Koenig RMS, plus an email to them with their manager on cc and a summary to HR.
 // Not due a check-in, so never marked: anyone with no row for the week (e.g. trainers on 40+ SC hours are not sent one).
+// Anyone on maternity leave, or on approved leave for all of Monday-Friday, is skipped (lib/leaveSync.js).
 // Anyone with a resignation date (dor) or last working day (lwd) on file is excluded too.
 // shoddy_marked_at guards against marking the same person twice for a week if this job is re-run.
 export async function markWeeklyShoddy() {
@@ -50,11 +51,34 @@ export async function markWeeklyShoddy() {
     args: [week, ...SHODDY_EXEMPT_IDS],
   })).rows;
 
+  // Leave: anyone on maternity leave today, or on approved leave for every day Monday-Friday of this week, is not marked.
+  // Leave is read live for the people about to be marked; the daily sync's copy is the fallback if that call fails.
+  const { onMaternityIds } = await import('./maternityLeave.js');
+  const { leaveApiToken, fetchLeaves, storedLeaves, weekdaysOf, onLeaveAllWeek, maternityOf } = await import('./leaveSync.js');
+  const onMaternity = await onMaternityIds(db);
+  const weekDays = weekdaysOf(todayIst);
+  const stored = await storedLeaves(db, rows.map((r) => r.id));
+  let leaveToken = null;
+  try { leaveToken = await leaveApiToken(); } catch (err) { console.error('Leave API login failed, using stored leave:', err.message); }
+  const leaveOf = new Map();
+  let li = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (li < rows.length) {
+      const id = rows[li++].id;
+      let leaves = stored.get(id) || [];
+      if (leaveToken) { try { leaves = await fetchLeaves(id, leaveToken); } catch (err) { console.error(`Live leave lookup failed for ${id}, using stored:`, err.message); } }
+      leaveOf.set(id, leaves);
+    }
+  }));
+
   const marked = [];
   const markedRows = [];
   const failed = [];
   const skipped = [];
   for (const emp of rows) {
+    const leaves = leaveOf.get(emp.id) || [];
+    if (onMaternity.has(emp.id) || maternityOf(leaves).some((m) => m.from <= todayIst && todayIst <= m.to)) { skipped.push(`${emp.name} (on maternity leave)`); continue; }
+    if (onLeaveAllWeek(leaves, weekDays)) { skipped.push(`${emp.name} (on leave all week)`); continue; }
     // A check-in sent today (late-added person) has had no time to be answered.
     if (emp.sent_at && istDateKey(new Date(emp.sent_at)) === todayIst) { skipped.push(`${emp.name} (sent today)`); continue; }
     // Trainers on 40+ SC hours are deliberately not given a check-in; if a row exists anyway, do not penalise.

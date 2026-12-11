@@ -2195,6 +2195,9 @@ export const SYNC_RUNNERS = {
   managerpipfeedback: async () => (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests(),
   // Friday 1 PM IST (07:30 UTC): report of the manager PA/PIP feedback received this week (lib/managerPipFeedbackReport.js).
   managerpipfeedbackreport: async () => (await import('./managerPipFeedbackReport.js')).sendManagerPipFeedbackReport(),
+  // Daily 07:30 IST (02:00 UTC): reads every weekly-check-in employee's leave (lib/leaveSync.js) so maternity leave and
+  // all-week leave are known before the 9 AM check-ins and the Friday shoddy run.
+  leavesync: async () => (await import('./leaveSync.js')).syncLeaveStatus(),
   // Friday: the Weekly Goals Report (commitments vs. updates, ratings, and who has not submitted) to HR@.
   weeklygoalsreport: async () => (await import('./weeklyGoalsReportRunner.js')).sendWeeklyGoalsReport(),
   // 5th of Feb/May/Aug/Nov: reminds Rashi that the quarterly performance-summary email is due (lib/performanceSummaryStore.js).

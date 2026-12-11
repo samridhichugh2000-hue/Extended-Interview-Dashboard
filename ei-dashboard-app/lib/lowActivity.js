@@ -36,7 +36,7 @@ async function koenigToken(userName, userPassword, userRole) {
   return json.content;
 }
 
-async function koenigCall(apikey, token, body, timeoutMs = 120000) {
+export async function koenigCall(apikey, token, body, timeoutMs = 120000) {
   const url = `${BASE}/api/Kites/Operator/common?apikey=${apikey}&accessToken=${encodeURIComponent(token.accessToken)}&deviceToken=${encodeURIComponent(token.deviceToken)}`;
   for (let attempt = 1; ; attempt++) {
     try {
