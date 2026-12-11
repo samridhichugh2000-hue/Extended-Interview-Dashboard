@@ -2193,6 +2193,8 @@ export const SYNC_RUNNERS = {
   // Monday 12:30 PM IST (its own cron, 07:00 UTC): ONE email per manager asking for weekly feedback on their PA/PIP
   // reportees (lib/managerPipFeedback.js). Separate from weeklyreport so the employee check-ins stay at 9 AM.
   managerpipfeedback: async () => (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests(),
+  // Friday 1 PM IST (07:30 UTC): report of the manager PA/PIP feedback received this week (lib/managerPipFeedbackReport.js).
+  managerpipfeedbackreport: async () => (await import('./managerPipFeedbackReport.js')).sendManagerPipFeedbackReport(),
   // Friday: the Weekly Goals Report (commitments vs. updates, ratings, and who has not submitted) to HR@.
   weeklygoalsreport: async () => (await import('./weeklyGoalsReportRunner.js')).sendWeeklyGoalsReport(),
   // 5th of Feb/May/Aug/Nov: reminds Rashi that the quarterly performance-summary email is due (lib/performanceSummaryStore.js).
