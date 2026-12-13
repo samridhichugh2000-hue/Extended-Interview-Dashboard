@@ -119,7 +119,7 @@ export async function approvedLeaveSplit(empNumber, token) {
   // because a real maternity leave is ~6 months long and would otherwise be thrown away.
   const maternity = [];
   for (const r of rows) {
-    if (r.leave_status === 'Approved' && /matern/i.test(r.leave_type || '')) {
+    if ((r.leave_status === 'Approved' || /in\s*process/i.test(r.leave_status || '')) && /matern/i.test(r.leave_type || '')) { // "In Process" maternity counts too (Koenig can leave it there for months)
       const from = String(r.from_date).slice(0, 10), to = String(r.to_date).slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && to >= from) maternity.push({ from, to });
     }

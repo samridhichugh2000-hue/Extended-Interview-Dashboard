@@ -19,7 +19,8 @@ export function leaveCreds(e = process.env) {
 // Raw API rows -> the compact records we keep: approved, full-day, real leave only (never WFH/travel/half days).
 export function compactLeaves(rows) {
   return (rows || [])
-    .filter((r) => r.leave_status === 'Approved' && !/half/i.test(r.leave_type || '') && !NOT_LEAVE.test(r.leave_type || ''))
+    // Maternity leave counts as soon as it is applied for: Koenig can leave it "In Process" for months (Priya Singh, Shipra Jaiswal), so it is kept too.
+    .filter((r) => (r.leave_status === 'Approved' || (/in\s*process/i.test(r.leave_status || '') && /matern/i.test(r.leave_type || ''))) && !/half/i.test(r.leave_type || '') && !NOT_LEAVE.test(r.leave_type || ''))
     .map((r) => ({ from: ymd(r.from_date), to: ymd(r.to_date), type: r.leave_type || '' }))
     .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.from) && /^\d{4}-\d{2}-\d{2}$/.test(r.to) && r.to >= r.from);
 }
