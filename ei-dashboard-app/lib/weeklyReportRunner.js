@@ -65,6 +65,10 @@ export function paPipEmailHtml({ name, q1, q2, q3, link, zeroSc }) {
 // leaning on that limit.
 const CHECKIN_MAIL_CONCURRENCY = 5;
 
+// Employees taken off the weekly check-in by HR until the given date (inclusive, YYYY-MM-DD), even before the
+// maternity record in Koenig starts covering today. Megha Vichhear: maternity leave 21 Dec 2026 - 31 May 2027, paused from 14 Dec 2026.
+const CHECKIN_PAUSED_UNTIL = { EMP1347: '2027-05-31' };
+
 const INITIAL_EMAIL_NO_CC_MANAGERS = ['Rohit Aggarwal'];
 
 // Shared by sendWeeklyReports and sendPaPipWeeklyCheckIns — both insert one
@@ -108,7 +112,8 @@ async function sendCheckIns({ db, week, employees, questionsByTeam, baseUrl, sub
   const onMaternity = await onMaternityIds(db);
   const toSend = [];
   for (const emp of employees) {
-    if (onMaternity.has(emp.id)) { skippedMaternity++; continue; }
+    const pausedUntil = CHECKIN_PAUSED_UNTIL[emp.id];
+    if (onMaternity.has(emp.id) || (pausedUntil && new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) <= pausedUntil)) { skippedMaternity++; continue; }
     if (alreadySent.has(emp.id)) { skippedSent++; continue; }
     if (!emp.email) { skippedNoEmail++; continue; }
     const q = questionsForEmployee(emp, questionsByTeam);
