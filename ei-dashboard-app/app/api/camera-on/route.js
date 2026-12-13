@@ -13,6 +13,8 @@ export const dynamic = 'force-dynamic';
 //   GET /api/camera-on?empCode=4882          employee code
 //   GET /api/camera-on?employeeId=EMP4882    employee ID (either param takes either form)
 //   GET /api/camera-on?empCode=4882,EMP4883  several at once (comma-separated)
+//   add &detail=calls to also get each qualifying meeting: callRecordId, title, organizer, start, end,
+//   attendedSeconds, cameraOn (yes/no only: how long the camera was on is not recorded).
 const same = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); };
 
 // "4882", "emp4882", "EMP4882" -> "EMP4882"
@@ -46,6 +48,24 @@ export async function GET(request) {
       args: [...ids, windowStart, VIDEO_MIN_ATTEND_SECONDS],
     }),
   ]);
+  const withCalls = url.searchParams.get('detail') === 'calls';
+  const callsById = new Map();
+  if (withCalls) {
+    const calls = await db.execute({
+      sql: `SELECT v.employee_id, v.call_record_id, v.started_at, v.ended_at, v.attended_seconds, v.camera_on, i.subject, i.organizer_name
+            FROM video_meetings v LEFT JOIN video_meeting_info i ON i.call_record_id = v.call_record_id
+            WHERE v.employee_id IN (${placeholders}) AND v.started_at >= ? AND v.attended_seconds >= ?
+            ORDER BY v.started_at DESC`,
+      args: [...ids, windowStart, VIDEO_MIN_ATTEND_SECONDS],
+    });
+    for (const c of calls.rows) {
+      if (!callsById.has(c.employee_id)) callsById.set(c.employee_id, []);
+      callsById.get(c.employee_id).push({
+        callRecordId: c.call_record_id, title: c.subject || null, organizer: c.organizer_name || null,
+        startedAt: c.started_at, endedAt: c.ended_at || null, attendedSeconds: Number(c.attended_seconds), cameraOn: !!c.camera_on,
+      });
+    }
+  }
   const empById = new Map(emps.rows.map((r) => [r.id, r]));
   const videoById = new Map(video.rows.map((r) => [r.employee_id, r]));
 
@@ -64,6 +84,7 @@ export async function GET(request) {
       meetings,
       cameraOnMeetings: cameraOn,
       cameraOnPercent: meetings ? Math.round((cameraOn / meetings) * 1000) / 10 : null, // null = no meetings tracked
+      ...(withCalls ? { calls: callsById.get(id) || [] } : {}),
     };
   });
 
