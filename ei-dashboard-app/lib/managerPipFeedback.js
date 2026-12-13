@@ -16,6 +16,9 @@ export const MANAGER_PIP_QUESTIONS = {
 };
 
 // People nothing may be sent about, even if they are on a PA/PIP (see also MAIL_BLOCKLIST in lib/mailBlocklist.js).
+// Left out only until the given date (inclusive, YYYY-MM-DD): HR instruction 2026-12-13, until maternity leave ends.
+const MANAGER_REQUEST_PAUSED_UNTIL = { EMP1347: '2027-05-31' }; // Megha Vichhear
+
 export const NO_MANAGER_REQUEST_IDS = new Set([
   'EMP4890', // Ashna Ahluwalia - HR instruction, 2026-12-07
 ]);
@@ -207,7 +210,7 @@ export async function sendManagerPipFeedbackRequests() {
   const byManager = new Map();
   for (const e of candidates) {
     // Never asked about, whatever their PA/PIP status (HR instruction).
-    if (NO_MANAGER_REQUEST_IDS.has(e.id)) { skippedExcluded++; continue; }
+    if (NO_MANAGER_REQUEST_IDS.has(e.id) || (MANAGER_REQUEST_PAUSED_UNTIL[e.id] && new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) <= MANAGER_REQUEST_PAUSED_UNTIL[e.id])) { skippedExcluded++; continue; }
     const type = e.status === 'PIP Issued' ? 'PIP' : 'PA';
     if (!hasOngoingPipWindow(pipBy.get(e.id) || [], type, today)) { skippedLapsed++; continue; }
     if (onMaternity.has(e.id)) { skippedMaternity++; continue; }
