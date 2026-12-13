@@ -13,6 +13,8 @@ export const dynamic = 'force-dynamic';
 //   GET /api/camera-on?empCode=4882          employee code
 //   GET /api/camera-on?employeeId=EMP4882    employee ID (either param takes either form)
 //   GET /api/camera-on?empCode=4882,EMP4883  several at once (comma-separated)
+//   GET /api/camera-on?all=1                 every active employee (summary). Page with &limit=N&offset=M (default limit 5000;
+//                                            with detail=calls default 200). The reply carries total and nextOffset.
 //   add &detail=calls to also get each qualifying meeting: callRecordId, title, organizer, start, end,
 //   attendedSeconds, cameraOn (yes/no only: how long the camera was on is not recorded).
 const same = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); };
@@ -30,13 +32,29 @@ export async function GET(request) {
   const provided = request.headers.get('x-api-key') || url.searchParams.get('key');
   if (!secret || !same(provided, secret)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const raw = [url.searchParams.get('empCode'), url.searchParams.get('employeeId'), url.searchParams.get('id')]
-    .filter(Boolean).join(',');
-  const ids = [...new Set(raw.split(',').map(toEmployeeId).filter(Boolean))];
-  if (!ids.length) return NextResponse.json({ error: 'empCode or employeeId required' }, { status: 400 });
-  if (ids.length > 500) return NextResponse.json({ error: 'At most 500 employees per call' }, { status: 400 });
-
   const db = getDb();
+  const withCalls = url.searchParams.get('detail') === 'calls';
+  const all = url.searchParams.get('all') === '1';
+  let ids, paging = null;
+  if (all) {
+    const limit = Math.min(5000, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || (withCalls ? 200 : 5000)));
+    const offset = Math.max(0, parseInt(url.searchParams.get('offset'), 10) || 0);
+    const [tot, page] = await Promise.all([
+      db.execute('SELECT COUNT(*) AS n FROM employees WHERE active = 1'),
+      db.execute({ sql: 'SELECT id FROM employees WHERE active = 1 ORDER BY id LIMIT ? OFFSET ?', args: [limit, offset] }),
+    ]);
+    ids = page.rows.map((r) => r.id);
+    const total = Number(tot.rows[0].n);
+    paging = { total, limit, offset, nextOffset: offset + ids.length < total ? offset + ids.length : null };
+  } else {
+    const raw = [url.searchParams.get('empCode'), url.searchParams.get('employeeId'), url.searchParams.get('id')]
+      .filter(Boolean).join(',');
+    ids = [...new Set(raw.split(',').map(toEmployeeId).filter(Boolean))];
+    if (!ids.length) return NextResponse.json({ error: 'empCode or employeeId required (or all=1)' }, { status: 400 });
+    if (ids.length > 500) return NextResponse.json({ error: 'At most 500 employees per call' }, { status: 400 });
+  }
+  if (!ids.length) return NextResponse.json({ windowStart: videoWindowStart(), minAttendMinutes: VIDEO_MIN_ATTEND_SECONDS / 60, ...paging, results: [] });
+
   const placeholders = ids.map(() => '?').join(',');
   const windowStart = videoWindowStart();
   const [emps, video] = await Promise.all([
@@ -48,7 +66,6 @@ export async function GET(request) {
       args: [...ids, windowStart, VIDEO_MIN_ATTEND_SECONDS],
     }),
   ]);
-  const withCalls = url.searchParams.get('detail') === 'calls';
   const callsById = new Map();
   if (withCalls) {
     const calls = await db.execute({
@@ -90,9 +107,9 @@ export async function GET(request) {
 
   const meta = { windowStart, minAttendMinutes: VIDEO_MIN_ATTEND_SECONDS / 60 };
   // One employee asked for -> a single object; several -> a list.
-  if (results.length === 1) {
+  if (results.length === 1 && !all) {
     const r = results[0];
     return NextResponse.json({ ...r, ...meta }, { status: r.found ? 200 : 404 });
   }
-  return NextResponse.json({ ...meta, results });
+  return NextResponse.json({ ...meta, ...(paging || {}), results });
 }
