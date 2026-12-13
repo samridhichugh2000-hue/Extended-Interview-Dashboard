@@ -15,6 +15,8 @@ export const dynamic = 'force-dynamic';
 //   GET /api/camera-on?empCode=4882,EMP4883  several at once (comma-separated)
 //   GET /api/camera-on?all=1                 every active employee (summary). Page with &limit=N&offset=M (default limit 5000;
 //                                            with detail=calls default 200). The reply carries total and nextOffset.
+//   Every reply carries `sync` (status and time of the last daily camera-on sync) and, per employee,
+//   lastSyncedAt / lastMeetingAt.
 //   add &detail=calls to also get each qualifying meeting: callRecordId, title, organizer, start, end,
 //   attendedSeconds, cameraOn (yes/no only: how long the camera was on is not recorded).
 const same = (a, b) => { const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); };
@@ -57,7 +59,7 @@ export async function GET(request) {
 
   const placeholders = ids.map(() => '?').join(',');
   const windowStart = videoWindowStart();
-  const [emps, video] = await Promise.all([
+  const [emps, video, synced, feed] = await Promise.all([
     db.execute({ sql: `SELECT id, name, team FROM employees WHERE id IN (${placeholders})`, args: ids }),
     db.execute({
       sql: `SELECT employee_id, COUNT(*) AS meetings, SUM(camera_on) AS camera_on FROM video_meetings
@@ -65,7 +67,16 @@ export async function GET(request) {
             GROUP BY employee_id`,
       args: [...ids, windowStart, VIDEO_MIN_ATTEND_SECONDS],
     }),
+    db.execute({
+      sql: `SELECT employee_id, MAX(synced_at) AS last_synced, MAX(started_at) AS last_meeting FROM video_meetings
+            WHERE employee_id IN (${placeholders}) GROUP BY employee_id`,
+      args: ids,
+    }),
+    db.execute({ sql: 'SELECT status, message, ran_at, last_ok_at FROM feed_runs WHERE feed = ?', args: ['video'] }).catch(() => ({ rows: [] })),
   ]);
+  const syncById = new Map(synced.rows.map((r) => [r.employee_id, r]));
+  const f = feed.rows[0];
+  const sync = f ? { status: f.status, lastRunAt: f.ran_at, lastSuccessfulRunAt: f.last_ok_at || null, message: f.message || null } : null;
   const callsById = new Map();
   if (withCalls) {
     const calls = await db.execute({
@@ -101,11 +112,13 @@ export async function GET(request) {
       meetings,
       cameraOnMeetings: cameraOn,
       cameraOnPercent: meetings ? Math.round((cameraOn / meetings) * 1000) / 10 : null, // null = no meetings tracked
+      lastSyncedAt: syncById.get(id)?.last_synced || null, // when this person's meetings were last written by the sync (null = none stored yet)
+      lastMeetingAt: syncById.get(id)?.last_meeting || null,
       ...(withCalls ? { calls: callsById.get(id) || [] } : {}),
     };
   });
 
-  const meta = { windowStart, minAttendMinutes: VIDEO_MIN_ATTEND_SECONDS / 60 };
+  const meta = { windowStart, minAttendMinutes: VIDEO_MIN_ATTEND_SECONDS / 60, sync }; // sync = status of the daily camera-on feed overall
   // One employee asked for -> a single object; several -> a list.
   if (results.length === 1 && !all) {
     const r = results[0];
