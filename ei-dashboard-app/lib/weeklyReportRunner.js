@@ -5,7 +5,12 @@ function genToken() {
   return randomBytes(24).toString('base64url');
 }
 
-export function initialEmailHtml({ name, q1, q2, q3, link }) {
+// Red line added to a check-in email when the employee (Sales) has raised no SC in the last 30 days.
+const zeroScNote = (zeroSc) => (zeroSc
+  ? `<p style="color:#DC2626;font-weight:600;">Our records show you have not raised any SC in the last 30 days.</p>`
+  : '');
+
+export function initialEmailHtml({ name, q1, q2, q3, link, zeroSc }) {
   return `
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi ${name},</p>
@@ -17,6 +22,7 @@ export function initialEmailHtml({ name, q1, q2, q3, link }) {
         ${q3 ? `<li style="margin-bottom:8px;">${q3}</li>` : ''}
       </ol>
       <p>Your responses will help HR track your progress, understand your current priorities, and identify any support required during your initial months with the organization.</p>
+      ${zeroScNote(zeroSc)}
       <p style="color:#DC2626;font-weight:600;">Please note: non-response to this email will lead to a Shoddy by HR.</p>
       <p>Thank you for your time and participation.</p>
       <p>Best regards,<br/>EI Dashboard</p>
@@ -29,7 +35,7 @@ export function initialEmailHtml({ name, q1, q2, q3, link }) {
 // is a new joiner (this goes to PA/PIP employees who are past the 6-month NJ
 // check-in window — see sendPaPipWeeklyCheckIns below) — no "initial months
 // with the organization" line, otherwise identical structure/tone.
-export function paPipEmailHtml({ name, q1, q2, q3, link }) {
+export function paPipEmailHtml({ name, q1, q2, q3, link, zeroSc }) {
   return `
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi ${name},</p>
@@ -41,6 +47,7 @@ export function paPipEmailHtml({ name, q1, q2, q3, link }) {
         ${q3 ? `<li style="margin-bottom:8px;">${q3}</li>` : ''}
       </ol>
       <p>Your responses will help HR track your progress, understand your current priorities, and identify any support you may need going forward.</p>
+      ${zeroScNote(zeroSc)}
       <p style="color:#DC2626;font-weight:600;">Please note: non-response to this email will lead to a Shoddy by HR.</p>
       <p>Thank you for your time and participation.</p>
       <p>Best regards,<br/>EI Dashboard</p>
@@ -109,6 +116,22 @@ async function sendCheckIns({ db, week, employees, questionsByTeam, baseUrl, sub
     toSend.push({ emp, q });
   }
 
+  // Sales only (SC data exists only for them): anyone past 30 days of tenure with no countable SC created in the
+  // trailing 30 days gets a red line in their check-in. Same rule as the PA Algo's zero-SC condition (lib/paAlgo.js).
+  const zeroScIds = new Set();
+  const salesIds = toSend.filter(({ emp }) => emp.team === 'Sales').map(({ emp }) => emp.id);
+  if (salesIds.length) {
+    const { countableScs } = await import('./scFilter.js');
+    const scRows = await db.execute({ sql: `SELECT id, tenure_days, sc_details FROM employees WHERE id IN (${salesIds.map(() => '?').join(',')})`, args: salesIds });
+    const cutoff = Date.now() - 30 * 86400000;
+    for (const r of scRows.rows) {
+      if (Number(r.tenure_days) < 30 || !r.sc_details) continue;
+      let list = [];
+      try { list = countableScs(JSON.parse(r.sc_details)); } catch { continue; }
+      if (!list.some((x) => { const t = new Date(x.createdOn).getTime(); return !isNaN(t) && t >= cutoff; })) zeroScIds.add(r.id);
+    }
+  }
+
   let sent = 0;
   let sendErrors = 0;
   await mapWithConcurrency(toSend, CHECKIN_MAIL_CONCURRENCY, async ({ emp, q }) => {
@@ -123,7 +146,7 @@ async function sendCheckIns({ db, week, employees, questionsByTeam, baseUrl, sub
         to: emp.email,
         cc: ccFor(emp),
         subject: subjectFor(emp),
-        html: htmlFor({ name: emp.name, q1: q.q1, q2: q.q2, q3: q.q3, link, emp }),
+        html: htmlFor({ name: emp.name, q1: q.q1, q2: q.q2, q3: q.q3, link, emp, zeroSc: zeroScIds.has(emp.id) }),
       });
 
       await db.execute({
