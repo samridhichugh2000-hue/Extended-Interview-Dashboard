@@ -2122,8 +2122,53 @@ export async function syncVideo() {
   return { message: `Synced camera on/off for ${rowsOut} employee-meeting rows from ${meetings.length} new Teams meetings (${titled} titled, ${empByUserId.size} employees matched to Microsoft accounts, ${failed} call records failed).` };
 }
 
+// Resignation status from Koenig "Get Employee Details (PMS)" (whole list, one call). Backup/companion to syncKoenig for
+// date of resignation (dor), last working day (lwd) and active: matched to existing employees by email. It never inserts
+// anyone (the PMS list carries no employee code). Same rules as the New Joiners feed: a last working day that has
+// arrived (today IST or earlier) means they have left; a resignation alone stays active but dor is set, which already
+// keeps them out of check-ins and PA/PIP lists. Only rows that changed are written.
+export async function syncRosterFromPms() {
+  const db = getDb();
+  const { getAllEmployeeStatuses, getEmployeeStatusByCode } = await import('./koenigEmployeeDetailsApi.js');
+  const list = await getAllEmployeeStatuses();
+  if (list.length < 100) throw new Error(`Koenig PMS employee list returned only ${list.length} rows - not applying it`);
+  const byEmail = new Map(list.filter((r) => r.email).map((r) => [r.email, r]));
+  const todayIst = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const emps = (await db.execute('SELECT id, email, active, dor, lwd FROM employees WHERE email IS NOT NULL')).rows;
+  const statements = [];
+  let unmatched = 0, resignedNow = 0, leftNow = 0, lookupFailed = 0;
+  const missing = [];
+  for (const e of emps) {
+    const r = byEmail.get(String(e.email).trim().toLowerCase());
+    if (!r) { if (Number(e.active) === 1) missing.push(e); else unmatched++; continue; }
+    // Only people still active in our table are updated here: someone already marked as left stays as is. (Rehires come through
+    // the New Joiners feed.)
+    if (Number(e.active) === 0) continue; // someone already marked as left is not touched here
+    const active = r.lwd && r.lwd <= todayIst ? 0 : 1;
+    if ((e.dor || null) === r.dor && (e.lwd || null) === r.lwd && Number(e.active) === active) continue;
+    if (r.dor && !e.dor) resignedNow++;
+    if (Number(e.active) === 1 && active === 0) leftNow++;
+    statements.push({ sql: 'UPDATE employees SET dor = ?, lwd = ?, active = ? WHERE id = ?', args: [r.dor, r.lwd, active, e.id] });
+  }
+  // Active in our table but absent from Koenig's list of current employees: their last working day has probably passed.
+  // Ask Koenig for each one by code; only an actual last working day on or before today deactivates them.
+  for (const e of missing) {
+    try {
+      const st = await getEmployeeStatusByCode(String(e.id).replace('EMP', ''));
+      if (st && st.lwd && st.lwd <= todayIst) {
+        if (st.dor && !e.dor) resignedNow++;
+        leftNow++;
+        statements.push({ sql: 'UPDATE employees SET dor = ?, lwd = ?, active = 0 WHERE id = ?', args: [st.dor, st.lwd, e.id] });
+      } else unmatched++;
+    } catch { lookupFailed++; }
+  }
+  for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100), 'write');
+  return { message: `PMS roster: ${list.length} Koenig rows, ${statements.length} employees updated (${resignedNow} newly show a resignation, ${leftNow} marked as left), ${unmatched} not matched${lookupFailed ? `, ${lookupFailed} lookups failed` : ''}.` };
+}
+
 export const SYNC_RUNNERS = {
   koenig: syncKoenig,
+  rosterpms: syncRosterFromPms,
   pip: syncPip,
   pms: syncPms,
   truenr: syncTrueNr,

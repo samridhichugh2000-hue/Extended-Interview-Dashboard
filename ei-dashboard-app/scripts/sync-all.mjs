@@ -16,6 +16,7 @@ const { recordFeedRun } = await import('../lib/jobStatus.js');
 
 const SCRIPTS = [
   'sync-koenig.mjs',
+  'sync-rosterpms.mjs', // resignation date / last working day / active from the PMS employee list (backup to sync-koenig)
   'sync-pip.mjs',
   'sync-pms.mjs',
   'sync-truenr.mjs',
