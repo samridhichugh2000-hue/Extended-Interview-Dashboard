@@ -91,6 +91,11 @@ export async function getAllEmployeeStatuses() {
     name: [r.first_name, r.middle_name, r.last_name].filter(Boolean).join(' '),
     dor: day(r.date_of_resigantion),
     lwd: day(r.last_working_day),
+    // roster fields (same meaning as the New Joiners feed's Department / Manager Name / Joining Date)
+    department: r.deparment_name || null,
+    designation: r.designation_name ? String(r.designation_name).trim() : null,
+    manager: r.manager_name ? String(r.manager_name).trim() : null,
+    doj: day(r.date_of_joining),
   }));
 }
 
@@ -111,5 +116,12 @@ export async function getEmployeeStatusByCode(empCode) {
   const r = rows?.[0];
   if (!r) return null;
   const day = (v) => (v && !String(v).startsWith('1900-01-01') ? String(v).slice(0, 10) : null);
-  return { dor: day(r.date_of_resigantion), lwd: day(r.last_working_day) };
+  return {
+    dor: day(r.date_of_resigantion), lwd: day(r.last_working_day),
+    email: r.email_address ? String(r.email_address).trim().toLowerCase() : null,
+    name: [r.first_name, r.middle_name, r.last_name].filter(Boolean).join(' '),
+    department: r.deparment_name || null,
+    manager: r.manager_name ? String(r.manager_name).trim() : null,
+    doj: day(r.date_of_joining),
+  };
 }

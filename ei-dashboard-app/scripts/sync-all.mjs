@@ -1,5 +1,5 @@
 // Runs every Koenig sync feed in sequence, in the order that respects data
-// dependencies (sync-koenig seeds/updates the employee roster that every
+// dependencies (sync-rosterpms seeds/updates the employee roster that every
 // other per-employee feed joins against). One feed failing logs the error
 // and continues rather than aborting the whole run, so a single flaky API
 // doesn't block the rest of the day's sync.
@@ -15,8 +15,7 @@ config({ path: path.join(appDir, '.env.local') });
 const { recordFeedRun } = await import('../lib/jobStatus.js');
 
 const SCRIPTS = [
-  'sync-koenig.mjs',
-  'sync-rosterpms.mjs', // resignation date / last working day / active from the PMS employee list (backup to sync-koenig)
+  'sync-rosterpms.mjs', // the employee roster (new joiners, resignation, last working day, active, tenure) from the PMS employee list; replaces sync-koenig.mjs (New Joiners API)
   'sync-pip.mjs',
   'sync-pms.mjs',
   'sync-truenr.mjs',

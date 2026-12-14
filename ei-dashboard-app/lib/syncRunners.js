@@ -2122,36 +2122,41 @@ export async function syncVideo() {
   return { message: `Synced camera on/off for ${rowsOut} employee-meeting rows from ${meetings.length} new Teams meetings (${titled} titled, ${empByUserId.size} employees matched to Microsoft accounts, ${failed} call records failed).` };
 }
 
-// Resignation status from Koenig "Get Employee Details (PMS)" (whole list, one call). Backup/companion to syncKoenig for
-// date of resignation (dor), last working day (lwd) and active: matched to existing employees by email. It never inserts
-// anyone (the PMS list carries no employee code). Same rules as the New Joiners feed: a last working day that has
-// arrived (today IST or earlier) means they have left; a resignation alone stays active but dor is set, which already
-// keeps them out of check-ins and PA/PIP lists. Only rows that changed are written.
+// The employee roster, from Koenig "Get Employee Details (PMS)" (the whole list in one call) - replaces the New Joiners feed.
+// Matched to our employees by email (the list carries no employee code):
+//  - active people: resignation date (dor), last working day (lwd), active flag and tenure_days are refreshed. A last working
+//    day that has arrived (today IST or earlier) means they have left; a resignation alone stays active with dor set, which
+//    already keeps them out of check-ins and PA/PIP lists. People already marked as left are not touched.
+//  - active in our table but missing from Koenig's list of current employees: asked for by code; an actual last working day on
+//    or before today marks them as left.
+//  - NEW joiners: list rows whose email we do not have. Their employee code is found by asking Koenig for the next codes
+//    after our highest one, and the person is added (same columns as before). Excluded ids and blue-collar staff are skipped.
+// Managers are deliberately NOT taken from this list: its manager names differ from the ones the dashboard uses.
 export async function syncRosterFromPms() {
   const db = getDb();
   const { getAllEmployeeStatuses, getEmployeeStatusByCode } = await import('./koenigEmployeeDetailsApi.js');
+  const { classifySection } = await import('./koenigApi.js');
+  const { loadExcludedIds } = await import('./excludedEmployees.js');
   const list = await getAllEmployeeStatuses();
   if (list.length < 100) throw new Error(`Koenig PMS employee list returned only ${list.length} rows - not applying it`);
   const byEmail = new Map(list.filter((r) => r.email).map((r) => [r.email, r]));
   const todayIst = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
-  const emps = (await db.execute('SELECT id, email, active, dor, lwd FROM employees WHERE email IS NOT NULL')).rows;
+  const all = (await db.execute('SELECT id, email, active, dor, lwd, tenure_days, doj FROM employees')).rows;
   const statements = [];
-  let unmatched = 0, resignedNow = 0, leftNow = 0, lookupFailed = 0;
+  let unmatched = 0, resignedNow = 0, leftNow = 0, lookupFailed = 0, tenureFixed = 0;
   const missing = [];
-  for (const e of emps) {
+  for (const e of all) {
+    if (!e.email || Number(e.active) === 0) continue; // someone already marked as left is not touched here
     const r = byEmail.get(String(e.email).trim().toLowerCase());
-    if (!r) { if (Number(e.active) === 1) missing.push(e); else unmatched++; continue; }
-    // Only people still active in our table are updated here: someone already marked as left stays as is. (Rehires come through
-    // the New Joiners feed.)
-    if (Number(e.active) === 0) continue; // someone already marked as left is not touched here
+    if (!r) { missing.push(e); continue; }
     const active = r.lwd && r.lwd <= todayIst ? 0 : 1;
-    if ((e.dor || null) === r.dor && (e.lwd || null) === r.lwd && Number(e.active) === active) continue;
+    const tenure = r.doj ? tenureDays(r.doj) : Number(e.tenure_days);
+    if ((e.dor || null) === r.dor && (e.lwd || null) === r.lwd && Number(e.active) === active && Number(e.tenure_days) === tenure) continue;
     if (r.dor && !e.dor) resignedNow++;
-    if (Number(e.active) === 1 && active === 0) leftNow++;
-    statements.push({ sql: 'UPDATE employees SET dor = ?, lwd = ?, active = ? WHERE id = ?', args: [r.dor, r.lwd, active, e.id] });
+    if (active === 0) leftNow++;
+    if (Number(e.tenure_days) !== tenure) tenureFixed++;
+    statements.push({ sql: 'UPDATE employees SET dor = ?, lwd = ?, active = ?, tenure_days = ? WHERE id = ?', args: [r.dor, r.lwd, active, tenure, e.id] });
   }
-  // Active in our table but absent from Koenig's list of current employees: their last working day has probably passed.
-  // Ask Koenig for each one by code; only an actual last working day on or before today deactivates them.
   for (const e of missing) {
     try {
       const st = await getEmployeeStatusByCode(String(e.id).replace('EMP', ''));
@@ -2162,8 +2167,40 @@ export async function syncRosterFromPms() {
       } else unmatched++;
     } catch { lookupFailed++; }
   }
-  for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100), 'write');
-  return { message: `PMS roster: ${list.length} Koenig rows, ${statements.length} employees updated (${resignedNow} newly show a resignation, ${leftNow} marked as left), ${unmatched} not matched${lookupFailed ? `, ${lookupFailed} lookups failed` : ''}.` };
+
+  // New joiners
+  const knownEmails = new Set(all.filter((e) => e.email).map((e) => String(e.email).trim().toLowerCase()));
+  const excluded = await loadExcludedIds(db);
+  const recentFrom = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10); // only people who joined in the last 60 days are new joiners
+  const unknown = list.filter((r) => r.email && !knownEmails.has(r.email) && classifySection(r.department) && r.doj && r.doj >= recentFrom && !(r.lwd && r.lwd <= todayIst));
+  let added = 0, notFound = 0;
+  if (unknown.length) {
+    const nums = all.map((e) => e.id).map((id) => Number(String(id).replace(/\D/g, ''))).filter(Number.isFinite);
+    const maxCode = Math.max(...nums);
+    const want = new Map(unknown.map((r) => [r.email, r]));
+    for (let code = maxCode + 1; code <= maxCode + 60 && want.size; code += 5) {
+      const batch = Array.from({ length: 5 }, (_, i) => code + i);
+      const found = await Promise.all(batch.map((c) => getEmployeeStatusByCode(String(c)).then((st) => ({ c, st })).catch(() => ({ c, st: null }))));
+      for (const { c, st } of found) {
+        if (!st || !st.email || !want.has(st.email)) continue;
+        const id = normalizeEmpId(c);
+        want.delete(st.email);
+        if (excluded.has(id)) continue;
+        statements.push({
+          sql: `INSERT INTO employees (id, name, email, team, manager, doj, tenure_days, status, score, trend_note, hr_note, metric1, metric2, metric3, alert, active, dor, lwd)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'In Progress', 0, NULL, NULL, NULL, NULL, NULL, NULL, 1, ?, ?)`,
+          args: [id, st.name, st.email, classifySection(st.department), st.manager || '—', displayDate(st.doj), tenureDays(st.doj), st.dor, st.lwd],
+        });
+        added++;
+      }
+    }
+    notFound = want.size;
+  }
+
+  if (process.env.ROSTER_DRY_RUN) {
+    for (const st of statements) console.log('DRY', st.sql.slice(0, 22), JSON.stringify(st.args.map((x) => (typeof x === 'string' && x.includes('@') ? '(email)' : x))));
+  } else for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100), 'write');
+  return { message: `PMS roster: ${list.length} Koenig rows, ${statements.length} changes (${added} new joiners added, ${resignedNow} newly show a resignation, ${leftNow} marked as left, ${tenureFixed} tenure updated), ${unmatched} not matched${notFound ? `, ${notFound} new people whose code was not found` : ''}${lookupFailed ? `, ${lookupFailed} lookups failed` : ''}.` };
 }
 
 export const SYNC_RUNNERS = {
