@@ -2131,7 +2131,8 @@ export async function syncVideo() {
 //    or before today marks them as left.
 //  - NEW joiners: list rows whose email we do not have. Their employee code is found by asking Koenig for the next codes
 //    after our highest one, and the person is added (same columns as before). Excluded ids and blue-collar staff are skipped.
-// Managers are deliberately NOT taken from this list: its manager names differ from the ones the dashboard uses.
+//  - managers: refreshed from the list only when its manager resolves to a manager in lib/managerDirectory.js (resolvePmsManager)
+//    whose email differs from the stored manager's. Anything the directory cannot place is left alone and counted in the message.
 export async function syncRosterFromPms() {
   const db = getDb();
   const { getAllEmployeeStatuses, getEmployeeStatusByCode } = await import('./koenigEmployeeDetailsApi.js');
@@ -2141,14 +2142,25 @@ export async function syncRosterFromPms() {
   if (list.length < 100) throw new Error(`Koenig PMS employee list returned only ${list.length} rows - not applying it`);
   const byEmail = new Map(list.filter((r) => r.email).map((r) => [r.email, r]));
   const todayIst = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
-  const all = (await db.execute('SELECT id, email, active, dor, lwd, tenure_days, doj FROM employees')).rows;
+  const all = (await db.execute('SELECT id, email, active, dor, lwd, tenure_days, doj, manager, team FROM employees')).rows;
+  const { resolvePmsManager, getManagerEmail } = await import('./managerDirectory.js');
   const statements = [];
+  let managerFixed = 0, managerUnplaced = 0;
   let unmatched = 0, resignedNow = 0, leftNow = 0, lookupFailed = 0, tenureFixed = 0;
   const missing = [];
   for (const e of all) {
     if (!e.email || Number(e.active) === 0) continue; // someone already marked as left is not touched here
     const r = byEmail.get(String(e.email).trim().toLowerCase());
     if (!r) { missing.push(e); continue; }
+    if (r.manager) {
+      const pm = resolvePmsManager(r.manager, e.team);
+      if (!pm) {
+        if (String(r.manager).trim().toLowerCase() !== String(e.manager || '').trim().toLowerCase() && !(getManagerEmail(r.manager, e.team))) managerUnplaced++;
+      } else if (String(getManagerEmail(e.manager, e.team) || '').toLowerCase() !== pm.email.toLowerCase()) {
+        managerFixed++;
+        statements.push({ sql: 'UPDATE employees SET manager = ? WHERE id = ?', args: [pm.name, e.id] });
+      }
+    }
     const active = r.lwd && r.lwd <= todayIst ? 0 : 1;
     const tenure = r.doj ? tenureDays(r.doj) : Number(e.tenure_days);
     if ((e.dor || null) === r.dor && (e.lwd || null) === r.lwd && Number(e.active) === active && Number(e.tenure_days) === tenure) continue;
@@ -2200,7 +2212,7 @@ export async function syncRosterFromPms() {
   if (process.env.ROSTER_DRY_RUN) {
     for (const st of statements) console.log('DRY', st.sql.slice(0, 22), JSON.stringify(st.args.map((x) => (typeof x === 'string' && x.includes('@') ? '(email)' : x))));
   } else for (let i = 0; i < statements.length; i += 100) await db.batch(statements.slice(i, i + 100), 'write');
-  return { message: `PMS roster: ${list.length} Koenig rows, ${statements.length} changes (${added} new joiners added, ${resignedNow} newly show a resignation, ${leftNow} marked as left, ${tenureFixed} tenure updated), ${unmatched} not matched${notFound ? `, ${notFound} new people whose code was not found` : ''}${lookupFailed ? `, ${lookupFailed} lookups failed` : ''}.` };
+  return { message: `PMS roster: ${list.length} Koenig rows, ${statements.length} changes (${added} new joiners added, ${resignedNow} newly show a resignation, ${leftNow} marked as left, ${tenureFixed} tenure updated, ${managerFixed} managers corrected), ${unmatched} not matched${notFound ? `, ${notFound} new people whose code was not found` : ''}${lookupFailed ? `, ${lookupFailed} lookups failed` : ''}${managerUnplaced ? `, ${managerUnplaced} PMS managers not in the directory (left as is)` : ''}.` };
 }
 
 export const SYNC_RUNNERS = {

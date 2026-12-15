@@ -188,3 +188,26 @@ export function getManagerEmail(managerName, team) {
   const candidates = directoryTokens.filter((d) => d.first === first && (words.length === 1 || d.last === last));
   return candidates.length === 1 ? candidates[0].email : null;
 }
+
+// The PMS employee list names a manager by mailbox display name, which is often not the name the dashboard uses
+// ("Dan" is Dinesh Kumar Jha and "Stella Watson" is Priyanka Goyal). These
+// spellings were confirmed by HR on 2026-12-15. A bare "Jessica" is left out on purpose: it can be Neha Shah (jessica@) or
+// Jessica Saluja, so the sync leaves it alone. Used only by the roster sync's manager refresh, so the global
+// first-name aliases above (where "Jessica" is deliberately left out) are unchanged.
+const PMS_MANAGER_NAME_ALIASES = {
+  dan: 'Dinesh Kumar Jha',
+  sakshi: 'Sakshi Dhawan',
+  'stella watson': 'Priyanka Goyal',
+  'prem sharma': 'Prem',
+  'vinithson jeremiah': 'Vinithson Iniyan Jeremiah',
+};
+
+// The manager named by a PMS row as { name, email }, where `name` is the form to store in employees.manager.
+// null when the directory cannot tell who it is (the caller then leaves the stored manager alone).
+export function resolvePmsManager(pmsName, team) {
+  const key = normalize(pmsName);
+  if (!key || key === '—') return null;
+  const name = PMS_MANAGER_NAME_ALIASES[key] || String(pmsName).trim();
+  const email = getManagerEmail(name, team);
+  return email ? { name, email } : null;
+}
