@@ -2,7 +2,7 @@
 // (lib/jobStatus.js) and client components (app/DashboardClient.js) to import.
 export const JOB_LABELS = {
   weeklyreport: 'Weekly NJ Check-In email (daily 9AM IST)',
-  weeklyresponsereport: 'Weekly NJ Response Report + Shoddy auto-mark (Wed 6PM IST)',
+  weeklyresponsereport: 'Weekly NJ Response Report (discontinued 2026-12-16; no longer scheduled)',
   predictionreports: 'Weekly Trainer + Sales PA Algo / Worry Index prediction reports (Wed 1:30PM IST, after the daily feeds)',
   perfsummaryreminder: 'Quarterly Performance Summary reminder to Rashi (5th of the 2nd month of each quarter)',
   report15: '15-Day Report',

@@ -32,10 +32,6 @@
       "schedule": "0 16 * * 0"
     },
     {
-      "path": "/api/sync/weeklyresponsereport",
-      "schedule": "30 12 * * 3"
-    },
-    {
       "path": "/api/sync/weeklyshoddy",
       "schedule": "30 13 * * 5"
     },
