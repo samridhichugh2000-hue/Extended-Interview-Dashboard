@@ -1,25 +1,32 @@
-// Rates one weekly check-in response against scripts/RATING_RUBRIC.md,
+// Rates one weekly check-in response against scripts/RATING_RUBRIC.md (follow-through: this week's update vs last week's commitment),
 // synchronously, right when the NJ submits — see app/api/weekly-response/
 // [token]/route.js. Keep this in sync with the rubric; scripts/list-unrated-
 // responses.mjs + scripts/save-ratings.mjs remain as a manual backfill path
 // for anything this call fails on (rate limit, timeout, malformed reply).
-const PROMPT = ({ q1, a1, q2, a2, priorA1, priorA2 }) => `You are rating one weekly check-in response from a new joiner (NJ), on a 1-5 scale, against this rubric:
+const PROMPT = ({ q1, a1, q2, a2, priorA1, priorA2 }) => `You are rating one weekly check-in response on a 1-5 scale. The main question is FOLLOW-THROUGH: did this week's "what I did" answer deliver what the same person committed to in their previous check-in ("key priorities for next week")?
 
-- 5: Both answers are detailed and name specific, verifiable things (numbers, client/course names, deliverables), and are distinct from each other (what was done vs. what's planned are not the same thing restated).
-- 3-4: One side is concrete and verifiable, the other is thinner or more generic; or both are reasonably substantive but not fully specific.
-- 2: Answers are present but generic — no names, numbers, or deliverables to verify progress against. Also use this when the "what I did" and "what I'll do" answers are near-duplicates of each other (no forward movement visible), or when an answer largely repeats what this same person reported the prior week rather than showing new progress.
-- 1: An answer is only a handful of words with no real content (e.g. "Good" / "yes") — effectively a non-answer; can't tell what happened or is planned.
+${priorA2 ? `Rating rubric (the person made commitments last time):
+- 5: Every specific commitment from last time is reported as done (or a clear, credible reason is given for a change), with verifiable detail (numbers, client/course names, deliverables); the new plan is specific and distinct.
+- 4: Most commitments are delivered and evidenced; one minor item is unaddressed or thinly evidenced.
+- 3: Partly delivered: some commitments are done, others are not mentioned or only vaguely covered; OR the accomplishments are concrete but are about different work than what was committed, with no explanation.
+- 2: Most commitments are not addressed, or the answers are generic with nothing verifiable; also use this when the answer mostly repeats last week's accomplishments instead of showing new progress.
+- 1: Nothing committed is addressed, the commitments are stated as not done without reason, or an answer is only a few words with no content.
+Work done that was NOT committed does not earn a 5. If specific commitments go unmentioned, the score cannot be above 3, and the reason must name what was left out.` : `Rating rubric (there is no earlier commitment to compare against, so rate how specific and verifiable the answers are):
+- 5: Both answers are detailed, name specific verifiable things (numbers, client/course names, deliverables) and are distinct from each other.
+- 3-4: One side is concrete and the other thinner, or both are substantive but not fully specific.
+- 2: Generic answers with nothing verifiable, or "did" and "will do" are near-duplicates.
+- 1: An answer is only a handful of words with no real content.`}
 
-Score is about genuine, verifiable progress signal, not effort or tone.
+Score is about genuine, verifiable progress, not effort or tone.
 
+${priorA2 || priorA1 ? `Previous check-in:\nWhat they said they did: ${priorA1 || '(none)'}\nWhat they COMMITTED to for this week: ${priorA2 || '(none)'}\n\n` : ''}This week:
 ${q1}
 A: ${a1}
 
 ${q2}
 A: ${a2}
-${priorA1 || priorA2 ? `\nPrior week's answers, for repetition check:\nA: ${priorA1 || '(none)'}\nA: ${priorA2 || '(none)'}` : ''}
 
-Respond with ONLY a JSON object, no other text: {"rating": 1|2|3|4|5, "reason": "<one terse, analytical sentence — the concrete observation that drove the score, not a restatement of the score>"}`;
+Respond with ONLY a JSON object, no other text: {"rating": 1|2|3|4|5, "reason": "<one terse, analytical sentence: which commitments were delivered or left out, or the concrete observation that drove the score>"}`;
 
 export async function rateWeeklyResponse({ q1, a1, q2, a2, priorA1, priorA2 }) {
   // Same hung-request risk as classifyFeedback.js — explicit timeout since
@@ -28,7 +35,7 @@ export async function rateWeeklyResponse({ q1, a1, q2, a2, priorA1, priorA2 }) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
     body: JSON.stringify({
-      model: 'gpt-5-mini',
+      model: 'gpt-5.4-mini',
       messages: [{ role: 'user', content: PROMPT({ q1, a1, q2, a2, priorA1, priorA2 }) }],
       // gpt-5-mini is a reasoning model: its internal reasoning tokens come
       // out of this same budget before any visible output, and it only

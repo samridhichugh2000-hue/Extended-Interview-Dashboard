@@ -1,30 +1,34 @@
 Rating rubric for weekly_responses.ai_rating / ai_rating_reason, 1-5 scale.
 
-Used by: `node scripts/list-unrated-responses.mjs` (produces the input) →
-Claude reads each response and rates it against this rubric → results go to
-a JSON file → `node scripts/save-ratings.mjs <file>` (persists them).
+Used by: lib/rateWeeklyResponse.js (live, at submit time) and, for backfill,
+`node scripts/list-unrated-responses.mjs` (produces the input) -> Claude reads
+each response and rates it against this rubric -> `node scripts/save-ratings.mjs <file>`.
+Keep lib/rateWeeklyResponse.js's prompt in sync with this file.
 
-This is the same rubric applied to the original one-off review
-(`Sample Weekly_Response_Review_Rated_Claude.xlsx`), kept here so every
-later rating pass — manual or scheduled — stays consistent with it.
+Main question: FOLLOW-THROUGH. Did this week's "what I did" answer deliver what
+the person committed to last time (priorA2 = last check-in's "priorities for
+next week")? Score is about genuine, verifiable progress, not effort or tone.
 
-Score is about genuine, verifiable progress signal, not effort or tone.
+When the person made commitments last time:
+- **5** — Every specific commitment is reported as done (or a clear, credible
+  reason for a change is given), with verifiable detail (numbers, client/course
+  names, deliverables); the new plan is specific and distinct.
+- **4** — Most commitments delivered and evidenced; one minor item unaddressed
+  or thinly evidenced.
+- **3** — Partly delivered: some commitments done, others unmentioned or vague;
+  OR accomplishments are concrete but about different work than committed, with
+  no explanation.
+- **2** — Most commitments not addressed, or answers generic with nothing
+  verifiable; also when the answer mostly repeats last week's accomplishments.
+- **1** — Nothing committed is addressed, commitments stated as not done without
+  reason, or an answer is only a few words (e.g. "Good" / "yes").
 
-- **5** — Both answers are detailed and name specific, verifiable things
-  (numbers, client/course names, deliverables), and are distinct from each
-  other (what was done vs. what's planned are not the same thing restated).
-- **3-4** — One side is concrete and verifiable, the other is thinner or
-  more generic; or both are reasonably substantive but not fully specific.
-- **2** — Answers are present but generic — no names, numbers, or
-  deliverables to verify progress against. Also use this when the "what I
-  did" and "what I'll do" answers are near-duplicates of each other (no
-  forward movement visible), or when an answer largely repeats what this
-  same person reported the prior week (check `priorA1`/`priorA2`) rather
-  than showing new progress.
-- **1** — An answer is only a handful of words with no real content (e.g.
-  "Good" / "yes") — effectively a non-answer; can't tell what happened or
-  is planned.
+Work done that was NOT committed does not earn a 5. If specific commitments go
+unmentioned the score cannot exceed 3, and the reason must name what was left out.
 
-`reason` should be one terse, analytical sentence — state the concrete
-observation that drove the score (what's missing, what repeats, what's
-verifiable), not a restatement of the score itself.
+When there is no earlier commitment (first response), rate specificity instead:
+5 = both answers detailed, specific and distinct; 3-4 = one side concrete, other
+thinner; 2 = generic or near-duplicate; 1 = non-answer.
+
+`reason` is one terse analytical sentence: which commitments were delivered or
+left out, not a restatement of the score.

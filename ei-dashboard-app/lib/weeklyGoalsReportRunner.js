@@ -32,7 +32,7 @@ const GROUPS = [
 const MANAGER_DISPLAY = { simone: 'Neha Shah' };
 const managerName = (m) => MANAGER_DISPLAY[String(m || '').trim().toLowerCase()] || m;
 
-const SCALE_NOTE = 'Ratings are suggested automatically by comparing each person\'s commitment with their update. Scale: 5 = fully delivered, 3 = partly done or vague, 1 = not done.';
+const SCALE_NOTE = 'Ratings are suggested automatically (AI) by comparing each person\'s commitment from the previous check-in with what they report as accomplished. Scale: 5 = every commitment reported as delivered with specifics, 4 = most delivered, 3 = partly delivered or some commitments not mentioned (also the cap when any specific commitment is left out), 2 = mostly not addressed or generic, 1 = nothing committed addressed or no real answer. Someone with no earlier commitment is rated on how specific their answers are. The AI reads only the written answers; it cannot verify the work itself.';
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const dayMonth = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
