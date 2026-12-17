@@ -542,7 +542,7 @@ function utilByMonth(e, idx) {
 
 // CSM Dashboard usage (CsmDashboardUsage API) for the 28 days ending at T, for the given Sales employees -> Map(empId -> { days, opens, from, to }).
 // One batched call per window. A failed call returns an empty map (the signal is then "no data" and scores 0), never a thrown error.
-async function csmdUsageWindow(ids, T) {
+export async function csmdUsageWindow(ids, T) {
   const out = new Map();
   if (!ids.length || !process.env.KOENIG_CSMDUSAGE_API_KEY) return out;
   const from = new Date(T.getTime() - 27 * DAY);
@@ -695,7 +695,7 @@ export function buildTrainerEmail(data, { greeting = 'Hi team,' } = {}) {
 }
 
 // The weights behind the Trainer suggested score (dashboard weight vs the weight used here), for the email and the workbook.
-const TRAINER_WEIGHT_ROWS = [
+export const TRAINER_WEIGHT_ROWS = [
     ['Utilization — average of the last 3 completed months (SC + non-SC hours)', 'not scored', '6 months and over: below 30% = −6, 30–40% = −3. 2–6 months: below 15% = −6, 15–25% = −3. First 2 months: not penalised'],
     ['Negative feedback on delivery', '−5 each', '−2 each'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−2'],
@@ -718,8 +718,7 @@ function trainerWeightsSection() {
 }
 
 // The weights behind the Sales suggested score, for the end of the email: dashboard weight vs the weight used here.
-function salesWeightsSection() {
-  const rows = [
+export const SALES_WEIGHT_ROWS = [
     ['Weekly response quality (AI rating of each weekly check-in, last 4 weeks)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
     ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 for every weekly report missed'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
@@ -731,7 +730,10 @@ function salesWeightsSection() {
     ['Positive signals: HR incidents (positive) +3, Ideas for improvement +1, Applied for KGT +1, F2F attended +1, F2F presenter +0.5', 'as listed', 'same'],
     ['Low RMS activity; no emails sent', '0 to −2 each', 'same'],
     ['Tech calls, tech calls under 1 a week, external meetings under 1 a week', '+1 / −0.5 / −5', '0 (on hold)'],
-  ];
+];
+
+function salesWeightsSection() {
+  const rows = SALES_WEIGHT_ROWS;
   const body = rows.map((r) => `<tr>${cell(esc(r[0]))}${cell(esc(r[1]))}${cell(esc(r[2]))}</tr>`).join('');
   return `<h3 style="color:#3F4A8A">Weights behind the suggested score</h3>`
     + `<p>Suggested score = the sum of the points below, counted from the end of each person's first (training) month, over the last 4 weeks unless stated; every deduction lapses after 4 weeks (a weekly email missed 5 weeks ago or an audit older than 4 weeks no longer counts). Level: High concern = −9 or below, Watch = −9 to −6, OK = above −6.</p>`
@@ -975,4 +977,4 @@ export async function sendPredictionReports({ to = REPORT_TO, cc, prefix = '', g
 export async function sendWeeklyPredictionReports() {
   return sendPredictionReports({});
 }
-export { asOf, levelFor };
+export { asOf, levelFor, LEVELS };
