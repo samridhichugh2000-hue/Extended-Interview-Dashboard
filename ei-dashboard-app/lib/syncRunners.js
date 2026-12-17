@@ -1706,6 +1706,52 @@ export async function syncIdeas() {
   return { message: `Synced ideas-for-improvement tasks — ${updated} employees have at least one (${confirmedZero} confirmed at 0, ${apiErrors} API errors).` };
 }
 
+// CSM Dashboard usage — how much each employee opened/used the CSM Dashboard
+// (CsmDashboardUsage_API.md). Stored in its own table, one row per employee
+// per period; nothing in `employees` or the EI index is touched. Pulls the
+// previous full month and the current month-to-date (2 batched API calls per
+// 500 employees; one upsert per employee per period).
+export async function syncCsmDashboardUsage() {
+  const db = getDb();
+  const { getCsmDashboardUsage } = await import('./koenigCsmDashboardUsageApi.js');
+
+  await db.execute(`CREATE TABLE IF NOT EXISTS csm_dashboard_usage (
+    emp_id TEXT NOT NULL, period_from TEXT NOT NULL, period_to TEXT NOT NULL,
+    days_opened INTEGER, opens INTEGER, last_opened TEXT,
+    tab_card_clicks INTEGER, distinct_features INTEGER,
+    clicks_recorded INTEGER, clicks_from TEXT, refreshed_on TEXT, synced_at TEXT,
+    PRIMARY KEY (emp_id, period_from, period_to))`);
+
+  // CSMs only (the Sales team) — usage is not expected from anyone else.
+  const emps = await db.execute("SELECT id FROM employees WHERE active = 1 AND team = 'Sales'");
+  const ids = emps.rows.map((r) => r.id);
+
+  const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const y = ist.getUTCFullYear(), m = ist.getUTCMonth();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const periods = [
+    [iso(new Date(Date.UTC(y, m - 1, 1))), iso(new Date(Date.UTC(y, m, 0)))],
+    [iso(new Date(Date.UTC(y, m, 1))), iso(ist)],
+  ];
+
+  let written = 0, notFound = 0;
+  for (const [from, to] of periods) {
+    const rows = await getCsmDashboardUsage(ids, from, to);
+    for (const r of rows) {
+      if (r.Status !== 'OK') { if (r.Status === 'EMP_NOT_FOUND') notFound++; continue; }
+      await db.execute({
+        sql: `INSERT OR REPLACE INTO csm_dashboard_usage
+          (emp_id, period_from, period_to, days_opened, opens, last_opened, tab_card_clicks, distinct_features, clicks_recorded, clicks_from, refreshed_on, synced_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [r.EmpId, from, to, r.DaysOpened, r.Opens, r.LastOpened ?? null, r.TabCardClicks ?? null,
+          r.DistinctFeatures ?? null, r.ClicksRecorded ?? null, r.ClicksFrom ?? null, r.RefreshedOn ?? null, new Date().toISOString()],
+      });
+      written++;
+    }
+  }
+  return { message: `Synced CSM Dashboard usage — ${written} employee-period rows (${notFound} ids not found).` };
+}
+
 // Employee Salary Details — Sales/CSMs and Trainers only (per instruction not
 // to populate salary for anyone else — PA Algo's salary tier / salary-multiple
 // criteria read employees.salary). Replaced the Net Payable feed: same value
@@ -2248,6 +2294,7 @@ export const SYNC_RUNNERS = {
   recruiterinterviews: syncRecruiterInterviews,
   mgrfeedback: syncMgrFeedback,
   ideas: syncIdeas,
+  csmdusage: syncCsmDashboardUsage,
   salary: syncSalary,
   empdetails: syncEmployeeDetails,
   commonindex: syncCommonIndex,

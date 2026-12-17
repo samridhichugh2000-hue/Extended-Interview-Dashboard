@@ -256,7 +256,7 @@ function peerNrNote(e, all, now) {
 }
 const upMonths = (T) => [1, 2].map((k) => MON_TITLE[(dateIdx(T) + k) % 12]).join(' + ');
 
-export function suggestedScore(e, T, { isToday, variant = 'old' }) {
+export function suggestedScore(e, T, { isToday, variant = 'old', csmd = null }) {
   const VC = variant === 'new' || variant === 'checkin', VS = variant === 'new' || variant === 'sc', VN = variant === 'new' || variant === 'nr';
   const V2 = VC || VS || VN; // candidate weights: check-ins soft, SCs strong, True NR on completed months + trend credit (Sales)
   const team = e.team;
@@ -370,6 +370,16 @@ export function suggestedScore(e, T, { isToday, variant = 'old' }) {
     const neg = negList.length;
     if (!neg) checked.push({ name: 'Negative HR incidents (4 weeks)', status: 'Not triggered', value: 'none in the last 4 weeks' });
     add('Negative HR incidents (4 weeks)', -2 * Math.min(neg, 2), { data: `${neg} incident(s) since ${dmy(since)}: ${negList.map((x) => `${x.reportedDate} ${x.reason || ''}`.trim()).join('; ')} (−2 each, max −4)` });
+    // CSM Dashboard usage over the same 4 weeks (CsmDashboardUsage API, CSMs only; prediction report only, not the PA Algo or the live dashboard):
+    // never opened = -4, opened on 1-3 days = -2, 4 or more days (about weekly) = 0. A soft signal: on its own it cannot reach Watch (-6).
+    if (csmd && Number.isFinite(csmd.days)) {
+      const dd = csmd.days;
+      const cp = dd === 0 ? -4 : dd < 4 ? -2 : 0;
+      const info = `CSM Dashboard opened on ${dd} day(s), ${csmd.opens ?? 0} open(s) in ${dmy(csmd.from)}–${dmy(csmd.to)} (never = −4; 1–3 days = −2; 4 or more days = 0; CSMs only)`;
+      extras.csmdDays = dd;
+      if (cp) add('CSM Dashboard not used (4 weeks)', cp, { data: info });
+      else checked.push({ name: 'CSM Dashboard usage (4 weeks)', status: 'Not triggered', value: info });
+    } else checked.push({ name: 'CSM Dashboard usage (4 weeks)', status: 'No data on file', value: '' });
     // SCs in the last 30 days: zero SCs raised = -15; +1 (flat) when 3 or more are CONFIRMED (HR rule, 2026-12-08); otherwise 0.
     // Cancelled SCs never count (e.scDetails already leaves them out); tentative SCs count as raised (so they avoid the -15) but not toward the 3.
     // People in their first 30 days since joining are never scored (T >= monitor above), so the full last-30-days window is always judged.
@@ -530,6 +540,20 @@ function utilByMonth(e, idx) {
   return m && m.util != null ? r1(Number(m.util)) : null;
 }
 
+// CSM Dashboard usage (CsmDashboardUsage API) for the 28 days ending at T, for the given Sales employees -> Map(empId -> { days, opens, from, to }).
+// One batched call per window. A failed call returns an empty map (the signal is then "no data" and scores 0), never a thrown error.
+async function csmdUsageWindow(ids, T) {
+  const out = new Map();
+  if (!ids.length || !process.env.KOENIG_CSMDUSAGE_API_KEY) return out;
+  const from = new Date(T.getTime() - 27 * DAY);
+  try {
+    const { getCsmDashboardUsage } = await import('./koenigCsmDashboardUsageApi.js');
+    const rows = await getCsmDashboardUsage(ids, istDateString(from), istDateString(T));
+    for (const r of rows) if (r.Status === 'OK' && Number.isFinite(r.DaysOpened)) out.set(r.EmpId, { days: r.DaysOpened, opens: r.Opens, from, to: T });
+  } catch (err) { console.error('CSM Dashboard usage fetch failed — signal skipped:', err.message); }
+  return out;
+}
+
 export async function buildReportData({ now = new Date(), employees, excludeIds = [] } = {}) {
   const skip = new Set([...excludeIds, ...ALWAYS_EXCLUDED]); // people HR asked to leave out of a particular send
   const all = (employees || (await getEmployees())).filter((e) => !skip.has(e.id));
@@ -540,10 +564,12 @@ export async function buildReportData({ now = new Date(), employees, excludeIds 
   for (const team of ['Trainer', 'Sales']) {
     const algoKey = team === 'Trainer' ? 'trainerPaAlgo' : 'salesPaAlgo';
     const pool = all.filter((e) => e.team === team && (team === 'Trainer' ? !isAtm(e) : !isAsm(e)) && e[algoKey] && !ML.has(e.id) && e.active !== false && !e.resignedOn);
+    const csmdNow = team === 'Sales' ? await csmdUsageWindow(pool.map((e) => e.id), T) : new Map();
+    const csmd30 = team === 'Sales' ? await csmdUsageWindow(pool.map((e) => e.id), T30) : new Map();
     const people = pool.map((e) => {
       const onStatus = runningPaPip(e, todayIso); // 'PA Issued' | 'PIP Issued' | null — running today
-      const sc = suggestedScore(e, T, { isToday: true });
-      const sc30 = suggestedScore(e, T30, { isToday: false });
+      const sc = suggestedScore(e, T, { isToday: true, csmd: csmdNow.get(e.id) || null });
+      const sc30 = suggestedScore(e, T30, { isToday: false, csmd: csmd30.get(e.id) || null });
       const level = levelFor(team, sc);
       const peerNote = team === 'Sales' && (level === 'Watch' || level === 'High concern') ? peerNrNote(e, all, now) : null;
       return { e, algo: e[algoKey], onStatus, sc, level, peerNote, sc30, level30: sc30.noScore ? 'No score' : levelFor(team, sc30) };
@@ -639,6 +665,14 @@ function legend(team) {
   return `<p>Rows highlighted <span style="background:#FFD966;padding:1px 6px">yellow</span> are on a <b>PA</b> and <span style="background:#F4B183;padding:1px 6px">orange</span> on a <b>PIP</b> that is running today (today falls between its issue date and due date). Rows without a highlight have no PA/PIP running.</p>`;
 }
 
+// One row of the merged Trainer table: PA Algo people and everyone else share the same columns.
+function trainerMergedRow(p, data, now, isFired) {
+  const e = p.e; const { m3, cur } = trainerMonths(now);
+  const fill = rowFill(p);
+  const c = (v, extra = fill) => cell(v == null ? '' : esc(v), extra);
+  const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
+  return `<tr>${nameCell(e, fill)}${c(e.manager || '—')}${c(tenureText(e, now))}${c(isFired ? `Yes — ${p.algo.band}` : 'No')}${cell(isFired ? nl(evidenceText(e, p.algo)) : '', fill)}${m3.map((m) => c(utilByMonth(e, m.idx))).join('')}${c(utilByMonth(e, cur.idx))}${c(wiBr(p.sc))}${c(completeWi(p))}${c(forecastLabel(p), lvFill)}${levelCell(p)}</tr>`;
+}
 export function buildTrainerEmail(data, { greeting = 'Hi team,' } = {}) {
   const now = data.now;
   const { m3, cur } = trainerMonths(now);
@@ -647,14 +681,14 @@ export function buildTrainerEmail(data, { greeting = 'Hi team,' } = {}) {
   const concern = t.notOn.filter((p) => p.level === 'High concern' || p.level === 'Watch');
   const lowUtilOk = t.notOn.filter((p) => p.level === 'OK' && (p.sc.extras?.util3 ?? 100) < 30 && tenureMonths(p.e, now) >= 6);
   const onPa = t.fired.filter((p) => p.onStatus);
+  const firedSet = new Set(t.fired.map((p) => p.e.id));
+  const trainerRows = [...t.fired, ...concern.filter((p) => !firedSet.has(p.e.id))].map((p) => trainerMergedRow(p, data, now, firedSet.has(p.e.id)));
   const subject = `Trainers — PA Algo today and 30-day Worry Index prediction (${longDate(now)})`;
   const html = `<div style="font-family:Segoe UI,Arial;font-size:13px"><p>${esc(greeting)}</p>`
     + `<p>Trainer report as of ${longDate(now)}. The full version (every trainer, every column) is attached.</p>`
-    + `<h3 style="color:#3F4A8A">1. PA Algo firing today — ${t.fired.length} trainers (${onPa.length} on a running PA/PIP)</h3>${legend('Trainer')}`
-    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI (re-weighted)', 'Complete WI (dashboard, all signals)', 'Level (suggested) — total score and breakdown'], trainerPart1Rows(data, now))
-    + `<h3 style="color:#3F4A8A">2. Prediction — trainers not on a running PA/PIP</h3>`
+    + `<p><b>${t.fired.length} trainers</b> are firing on the PA Algo today (${onPa.length} on a running PA/PIP) and are listed first; below them, the trainers not on the PA Algo today who are High concern or Watch (${concern.filter((p) => !firedSet.has(p.e.id)).length}). One table: the \"On PA Algo today\" column tells them apart.</p>${legend('Trainer')}`
     + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Trainer Worry Index; High concern = −9 or below, Watch = −4 to −9. Utilization is judged by tenure: under 2 months is not penalised, 2–6 months uses lower bars, 6 months and over uses the standard bars (see section 3). Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): 35% of the cases that got a PA/PIP were on High concern or Watch, against 15% of those that did not. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.${lowUtilOk.length ? ` Caution: ${lowUtilOk.length} trainer${lowUtilOk.length === 1 ? '' : 's'} with utilization under 30% still score OK because skills / exam / course-marking points outweigh it (${lowUtilOk.map((p) => esc(p.e.name)).join(', ')}).` : ''}</p>`
-    + table(['Employee', 'Manager', 'Tenure', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'Utilization, last 3 completed months %', 'Score breakdown today (total = points)'], trainerPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
+    + table(['Employee', 'Manager', 'Tenure', 'On PA Algo today? (band)', 'What fired (with data)', `Util ${m3[0].name} %`, `Util ${m3[1].name} %`, `Util ${m3[2].name} %`, `Util ${cur.name} % (booked so far)`, 'Suggested WI today', 'Complete WI (dashboard, all signals)', `Prediction for ${fd} (30 days ahead)`, 'Level (suggested) — total score and breakdown'], trainerRows)
     + trainerWeightsSection()
     + `<p style="color:#666;font-size:11px">Generated from the EI dashboard data. Assistant Technical Managers, trainers on maternity leave and resigned trainers are excluded.</p></div>`;
   return { subject, html };
@@ -678,7 +712,7 @@ const TRAINER_WEIGHT_ROWS = [
 ];
 function trainerWeightsSection() {
   const rows = TRAINER_WEIGHT_ROWS;  const body = rows.map((r) => `<tr>${cell(esc(r[0]))}${cell(esc(r[1]))}${cell(esc(r[2]))}</tr>`).join('');
-  return `<h3 style="color:#3F4A8A">3. Weights behind the suggested score</h3>`
+  return `<h3 style="color:#3F4A8A">Weights behind the suggested score</h3>`
     + `<p>Suggested score = the sum of the points below for each trainer, counted from the end of their first (training) month. While utilization or SC utilization adds up to a deficit, positive points from soft factors (weekly check-in ratings, course marking, ideas, F2F, ...) are set aside and not counted; they are still listed in each person's breakdown. Every deduction lapses after 4 weeks: negative feedback, manager feedback, HR incidents and similar events count only if they fall in the last 28 days, and a weekly email missed more than 4 weeks ago no longer counts. Level: High concern = −9 or below, Watch = −9 to −4, OK = above −4. New joiners are not expected to be highly utilised, so utilization is judged by tenure (tenure is shown in the prediction table).</p>`
     + table(['Signal', 'Dashboard weight', 'Suggested weight used here'], [body]);
 }
@@ -691,6 +725,7 @@ function salesWeightsSection() {
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
     ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
     ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],
+    ['CSM Dashboard usage, last 4 weeks (CSMs only; new in this report, from the CsmDashboardUsage API)', 'not scored', 'Never opened = −4; opened on 1–3 days = −2; 4 or more days = 0'],
     ['SCs in the last 30 days (not applied in the first 30 days since joining; cancelled SCs do not count)', 'not scored', 'Zero SCs = −15; 3 or more confirmed SCs in the last 30 days = +1 (flat); otherwise 0'],
     ['True NR of the last 60 days, as a monthly average (older months lapse)', 'not scored', 'Past 6 months: below ₹0 = −6, below ₹5 L = −3. First 6 months: below ₹0 = −6, below ₹3 L = −3. Otherwise 0'],
     ['Positive signals: HR incidents (positive) +3, Ideas for improvement +1, Applied for KGT +1, F2F attended +1, F2F presenter +0.5', 'as listed', 'same'],
@@ -698,26 +733,35 @@ function salesWeightsSection() {
     ['Tech calls, tech calls under 1 a week, external meetings under 1 a week', '+1 / −0.5 / −5', '0 (on hold)'],
   ];
   const body = rows.map((r) => `<tr>${cell(esc(r[0]))}${cell(esc(r[1]))}${cell(esc(r[2]))}</tr>`).join('');
-  return `<h3 style="color:#3F4A8A">3. Weights behind the suggested score</h3>`
+  return `<h3 style="color:#3F4A8A">Weights behind the suggested score</h3>`
     + `<p>Suggested score = the sum of the points below, counted from the end of each person's first (training) month, over the last 4 weeks unless stated; every deduction lapses after 4 weeks (a weekly email missed 5 weeks ago or an audit older than 4 weeks no longer counts). Level: High concern = −9 or below, Watch = −9 to −6, OK = above −6.</p>`
     + table(['Signal', 'Dashboard weight', 'Suggested weight used here'], [body])
     + `<p><b>Hard factors come first.</b> True NR and SCs are the factors that matter most: while they add up to a deficit, positive points from soft factors (weekly check-in ratings, positive HR incidents, ideas, F2F, ...) are set aside and not counted, and the level can never be OK. The set-aside credit is still listed in each person's breakdown.</p><p>Target achievement is not an override: someone at 88% or 90% of target with no SC in the last month is still scored on the points above and can be on Watch or High concern. The target status is shown for information only.</p>`;
 }
 
+// One row of the merged Sales table: PA Algo people and everyone else share the same columns.
+function salesMergedRow(p, data, isFired) {
+  const e = p.e;
+  const fill = rowFill(p);
+  const c = (v, extra = fill) => cell(v == null ? '' : esc(v), extra);
+  const lvFill = LEVEL_FILL[p.level] ? `;background:#${LEVEL_FILL[p.level]}` : '';
+  const m = salesFacts(e, data.now);
+  return `<tr>${nameCell(e, fill)}${c(e.manager || '—')}${c(isFired ? `Yes — ${p.algo.band}` : 'No')}${cell(isFired ? nl(evidenceText(e, p.algo)) : '', fill)}${c(m.sc30)}${c(m.lastSc)}${c(m.tnr3)}${c(m.booked)}${c(p.sc.extras?.targetStatus || '')}${c(wiBr(p.sc))}${c(completeWi(p))}${c(forecastLabel(p), lvFill)}${levelCell(p)}</tr>`;
+}
 export function buildSalesEmail(data, { greeting = 'Hi team,' } = {}) {
   const now = data.now;
   const s = data.Sales;
   const d30 = shortDate(s.T30); const fd = forecastDay(now);
   const concern = s.notOn.filter((p) => p.level === 'High concern' || p.level === 'Watch');
   const onPa = s.fired.filter((p) => p.onStatus);
+  const firedSet = new Set(s.fired.map((p) => p.e.id));
+  const salesRows = [...s.fired, ...concern.filter((p) => !firedSet.has(p.e.id))].map((p) => salesMergedRow(p, data, firedSet.has(p.e.id)));
   const subject = `Sales — PA Algo today and 30-day Worry Index prediction (${longDate(now)})`;
   const html = `<div style="font-family:Segoe UI,Arial;font-size:13px"><p>${esc(greeting)}</p>`
     + `<p>Sales report as of ${longDate(now)}. The full version with every column is attached.</p>`
-    + `<h3 style="color:#3F4A8A">1. PA Algo firing today — ${s.fired.length} salespeople (${onPa.length} on a running PA/PIP)</h3>${legend('Sales')}`
-    + table(['Employee', 'Manager', 'Tenure band', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${upMonths(now)} ₹L`, 'Suggested WI (re-weighted)', 'Complete WI (dashboard, all signals)', 'Level (suggested) — total score and breakdown'], salesPart1Rows(data))
-    + `<h3 style="color:#3F4A8A">2. Prediction — salespeople not on a running PA/PIP</h3>`
+    + `<p><b>${s.fired.length} salespeople</b> are firing on the PA Algo today (${onPa.length} on a running PA/PIP) and are listed first; below them, the salespeople not on the PA Algo today who are High concern or Watch (${concern.filter((p) => !firedSet.has(p.e.id)).length}). One table: the \"On PA Algo today\" column tells them apart.</p>${legend('Sales')}`
     + `<p>The prediction column is today's suggested score read forward 30 days (to ${fd}). Suggested Worry Index; High concern = −9 or below, Watch = −6 to −9. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. Below: High concern and Watch only (${concern.length}) — the full list is in the attachment. Early-warning list for a manager check-in, not a recommendation to issue a PA/PIP.</p>`
-    + table(['Employee', 'Manager', 'Suggested WI today', `Prediction for ${fd} (30 days ahead)`, 'SCs in the last 30 days', 'True NR avg ₹L a month (last 60 days)', `True NR booked ${upMonths(now)} ₹L`, 'Target status (this quarter)', 'Score breakdown today (total = points)'], salesPart2Rows(concern, data).map((r) => r.replace(/<td[^>]*>(Yes|No)<\/td><\/tr>$/, '</tr>')))
+    + table(['Employee', 'Manager', 'On PA Algo today? (band)', 'What fired (with data)', 'SCs last 30 days', 'Last SC raised', 'True NR last 60 days ₹L (months)', `True NR booked ${upMonths(now)} ₹L`, 'Target status (this quarter)', 'Suggested WI today', 'Complete WI (dashboard, all signals)', `Prediction for ${fd} (30 days ahead)`, 'Level (suggested) — total score and breakdown'], salesRows)
     + salesWeightsSection()
     + `<p style="color:#666;font-size:11px">True NR = NR net of salary and marketing cost. Generated from the EI dashboard data. Excluded from the lists: ASMs, salespeople on maternity leave and inactive employees.</p></div>`;
   return { subject, html };
@@ -743,11 +787,14 @@ async function workbook(title, intro, part1Title, part1Heads, part1Rows, part1No
     applyCells(row, r);
   }
   ws.addRow([part1Note]);
+  if (style.single) ws.addRow([part2Intro.text]); // one merged table: no second section, its note follows the table
+  if (!style.single) {
   ws.addRow([]);
   ws.addRow([part2Intro.title]).font = { bold: true, size: 12 };
   ws.addRow([part2Intro.text]);
   head(ws.addRow(part2Heads));
-  for (const r of part2Rows) {
+  }
+  for (const r of style.single ? [] : part2Rows) {
     const row = ws.addRow(r.values);
     row.eachCell({ includeEmpty: true }, (c) => { c.alignment = { wrapText: true, vertical: 'top' }; });
     if (r.levelCol) { for (const lc of [].concat(r.levelCol)) { if (LEVEL_FILL[r.level]) fillCell(row.getCell(lc), LEVEL_FILL[r.level]); } }
@@ -858,7 +905,7 @@ function wideLayout(team, data, now) {
   };
   const widths = [26, 10, 20, 14, 22, 14, 13, 24, 14, 10, 13, ...infoHeads.map(() => 14), ...ruleKeys.map(() => 42), ...dataCols.map(() => 13), ...paramKeys.map(() => 13), ...tailHeads.map(() => 60)];
   const style = { widths, defaultWidth: 13, centerFrom: dataFrom, freezeCols: 2, headColors: (i) => (i >= dataFrom && i < paramFrom ? '2E75B6' : i >= paramFrom && i < paramFrom + paramKeys.length ? '548235' : null) };
-  return { heads, fired: part.fired.map((p) => mkRow(p, true)), notOn: part.notOn.map((p) => mkRow(p, false)), style, everyone, nRule, paramCount: paramKeys.length };
+  return { heads, all: everyone.map((p) => mkRow(p, firedIds.has(p.e.id))), fired: part.fired.map((p) => mkRow(p, true)), notOn: part.notOn.map((p) => mkRow(p, false)), style, everyone, nRule, paramCount: paramKeys.length };
 }
 
 export async function buildTrainerWorkbook(data) {
@@ -867,17 +914,17 @@ export async function buildTrainerWorkbook(data) {
   const w = wideLayout('Trainer', data, now);
   return workbook(
     `Trainers — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
-    `Part 1: every active trainer the PA Algo fires for today (same rules as the dashboard's Trainer PA Algo screen; Assistant Technical Managers, maternity cases and resigned employees excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: trainers NOT on a running PA/PIP, scored with the suggested Trainer Worry Index weights today and 30 days before (${d30}). Both parts use the same columns: level and total, then each PA Algo rule, the key numbers (blue), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
-    '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
+    `One table. Every active trainer the PA Algo fires for today (same rules as the dashboard's Trainer PA Algo screen; Assistant Technical Managers, maternity cases and resigned employees excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Everyone else (no running PA/PIP) is scored with the suggested Trainer Worry Index weights today and 30 days before (${d30}). Columns: level and total, then each PA Algo rule, the key numbers (blue), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
+    'People the PA Algo fires for today come first (running PA = yellow, running PIP = orange), then everyone else with the Worry Index prediction. The column "Also on PA Algo today?" tells them apart.',
     w.heads,
-    w.fired,
-    'Utilization = SC + Non-SC hours as on the dashboard. Highlighted = PA/PIP running today. Current-month utilization counts hours already scheduled. The PA Algo rule columns are filled in Part 1 only.',
+    w.all,
+    'Utilization = SC + Non-SC hours as on the dashboard. Highlighted = PA/PIP running today. Current-month utilization counts hours already scheduled. The PA Algo rule columns are filled only for people the PA Algo fires for today.',
     w.heads,
-    w.notOn,
+    [],
     { title: `2. Prediction — trainers not on a running PA/PIP, suggested Worry Index`, text: 'Levels: High concern = −9 or below, Watch = −4 to −9, OK = above −4. Suggested Trainer weights: utilization over the last 3 completed months — 6 months and over: below 30% −6, 30–40% −3; 2–6 months: below 15% −6, 15–25% −3; first 2 months: not penalised; tech calls converted and polls 0; course marking capped at +5; negative delivery feedback −2 each; manager feedback below average −2; the rest as on the dashboard. Back-test (Mar–Oct 2026, a score every 14 days, PA/PIP within the next 30 days): the suggested score had 35% of the cases that got a PA/PIP on High concern or Watch, against 15% of those that did not. Early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.' },
     { note: 'Suggested score = the sum of these points per trainer, counted from the end of the training month. Levels: High concern = −9 or below, Watch = −9 to −4, OK = above −4. Utilization is judged by tenure.', rows: TRAINER_WEIGHT_ROWS },
     (wb) => addAllParamsSheet(wb, w.everyone),
-    w.style
+    { ...w.style, single: true }
   );
 }
 
@@ -887,17 +934,17 @@ export async function buildSalesWorkbook(data) {
   const w = wideLayout('Sales', data, now);
   return workbook(
     `Sales — PA Algo today and 30-day Worry Index prediction (as of ${longDate(now)})`,
-    `Part 1: every active salesperson the PA Algo fires for today (same list as the dashboard's Sales PA Algo screen: ASMs and maternity cases excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Part 2: salespeople NOT on a running PA/PIP, scored with the suggested Worry Index weights today and 30 days before (${d30}). Quarter targets are not used. Both parts use the same columns: level and total, then each PA Algo rule, the key numbers (blue, including True NR and NR before salary and marketing cost), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
-    '1. PA Algo firing today (no PA/PIP listed first; running PA = yellow, running PIP = orange)',
+    `One table. Every active salesperson the PA Algo fires for today (same list as the dashboard's Sales PA Algo screen: ASMs and maternity cases excluded). Rows are highlighted yellow (PA) or orange (PIP) when a PA/PIP is running today. Everyone else (no running PA/PIP) is scored with the suggested Worry Index weights today and 30 days before (${d30}). Quarter targets are not used. Columns: level and total, then each PA Algo rule, the key numbers (blue, including True NR and NR before salary and marketing cost), and one green-headed column per Worry Index parameter with the points it gave (hover a points cell for the value behind it; n/a = no data or not tracked).`,
+    'People the PA Algo fires for today come first (running PA = yellow, running PIP = orange), then everyone else with the Worry Index prediction. The column "Also on PA Algo today?" tells them apart.',
     w.heads,
-    w.fired,
-    `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today. The PA Algo rule columns are filled in Part 1 only.`,
+    w.all,
+    `True NR = NR net of salary and marketing cost. True NR booked = Koenig's True NR for ${mUp}, straight from the API. Highlighted = PA/PIP running today. The PA Algo rule columns are filled only for people the PA Algo fires for today.`,
     w.heads,
-    w.notOn,
+    [],
     { title: `2. Prediction — salespeople not on a running PA/PIP, suggested Worry Index`, text: `Levels: High concern = −9 or below, Watch = −6 to −9, OK = above −6. These Sales weights changed on 3 Dec 2026 (zero SCs −15, missed weekly report −10, no target override) and have not been back-tested yet. Target achievement does not override the level. This is an early-warning list for a manager check-in — not a recommendation to issue a PA or PIP.` },
     null,
     (wb) => addAllParamsSheet(wb, w.everyone),
-    w.style
+    { ...w.style, single: true }
   );
 }
 
