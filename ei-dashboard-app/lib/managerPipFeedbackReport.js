@@ -4,6 +4,20 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const br = (s) => esc(s).split('\n').join('<br/>');
 
+// Likely performer = the dashboard prediction level. Suggestion = that level moved one step by this week's manager feedback
+// (below average -> one step worse, above average -> one step better, average / no answer -> unchanged).
+const STEPS = ['OK', 'Watch', 'High concern'];
+const LV_FILL = { 'High concern': '#F8CBAD', Watch: '#FFE699', OK: '#C6E0B4' };
+export function suggestionFor(level, rating, answered = !!rating) {
+  const i = STEPS.indexOf(level);
+  if (i < 0) return { level: level || '—', note: 'not scored by the prediction' };
+  const d = rating === 'below average' ? 1 : rating === 'above average' ? -1 : 0;
+  const j = Math.max(0, Math.min(2, i + d));
+  const note = !rating ? (answered ? 'manager answered, not rated yet — unchanged' : 'no manager answer yet') : d === 0 ? `manager: ${rating} — unchanged` : j === i ? `manager: ${rating} — already at the ${d > 0 ? 'highest' : 'lowest'} level` : `manager: ${rating} — moved from ${level}`;
+  return { level: STEPS[j], note };
+}
+const lvTd = (td, lv) => `<td style="${td}${LV_FILL[lv] ? `background:${LV_FILL[lv]};` : ''}"><b>${esc(lv)}</b>`;
+
 export function feedbackReportHtml({ week, received, pending }) {
   const th = 'text-align:left;padding:6px 8px;border:1px solid #ddd;background:#f3f4f6;font-size:12.5px;';
   const td = 'padding:6px 8px;border:1px solid #ddd;vertical-align:top;font-size:13px;';
@@ -13,6 +27,8 @@ export function feedbackReportHtml({ week, received, pending }) {
       <td style="${td}">${esc(r.manager_name)}</td>
       <td style="${td}">${br(r.a1)}</td>
       <td style="${td}">${br(r.a2)}</td>
+      ${lvTd(td, r.likely)}</td>
+      ${lvTd(td, r.sugg.level)}<br/><span style="font-size:11px;color:#555;">${esc(r.sugg.note)}</span></td>
     </tr>`).join('');
   const pend = pending.length
     ? `<p style="margin-top:18px;"><b>Not yet responded (${pending.length}):</b></p><ul style="padding-left:18px;">${pending.map((r) => `<li>${esc(r.name)} — manager ${esc(r.manager_name)}</li>`).join('')}</ul>`
@@ -21,7 +37,7 @@ export function feedbackReportHtml({ week, received, pending }) {
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi,</p>
       ${received.length ? `<table style="border-collapse:collapse;width:100%;"><thead><tr>
-        <th style="${th}">Employee</th><th style="${th}">PA/PIP</th><th style="${th}">Manager</th><th style="${th}">Working harder?</th><th style="${th}">Results expected by when?</th>
+        <th style="${th}">Employee</th><th style="${th}">PA/PIP</th><th style="${th}">Manager</th><th style="${th}">Working harder?</th><th style="${th}">Results expected by when?</th><th style="${th}">Likely performer (prediction)</th><th style="${th}">Suggestion (with manager feedback)</th>
       </tr></thead><tbody>${rows}</tbody></table>` : '<p>No manager feedback received yet this week.</p>'}
       ${pend}
       <p style="margin-top:18px;">Best Regards,<br/>Team HR</p>
@@ -38,8 +54,9 @@ async function feedbackReportXlsx(week, received, pending) {
     { header: 'PA/PIP', key: 'paPip', width: 34 }, { header: 'Manager', key: 'manager', width: 24 },
     { header: 'Working harder?', key: 'a1', width: 50 }, { header: 'Results expected by when?', key: 'a2', width: 50 },
     { header: 'Response', key: 'state', width: 14 },
+    { header: 'Likely performer (prediction)', key: 'likely', width: 20 }, { header: 'Suggestion (with manager feedback)', key: 'sugg', width: 40 },
   ];
-  for (const r of [...received, ...pending]) ws.addRow({ name: r.name, team: r.team, paPip: r.paPip, manager: r.manager_name, a1: r.a1 || '', a2: r.a2 || '', state: r.state === 'Received' ? 'Received' : 'Pending' });
+  for (const r of [...received, ...pending]) ws.addRow({ name: r.name, team: r.team, paPip: r.paPip, manager: r.manager_name, a1: r.a1 || '', a2: r.a2 || '', state: r.state === 'Received' ? 'Received' : 'Pending', likely: r.likely, sugg: `${r.sugg.level} (${r.sugg.note})` });
   ws.getRow(1).font = { bold: true };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
   ws.views = [{ state: 'frozen', ySplit: 1 }];
@@ -64,6 +81,14 @@ export async function sendManagerPipFeedbackReport({ to = process.env.MANAGER_FE
   const pips = ids.length ? (await db.execute({ sql: `SELECT employee_id, type, issued_on, review_by FROM pip_status WHERE employee_id IN (${ids.map(() => '?').join(',')})`, args: ids })).rows : [];
   const { paPipStatusLine } = await import('./managerPipFeedback.js');
   for (const r of rows) r.paPip = paPipStatusLine(r.status, pips.filter((p) => p.employee_id === r.employee_id)).replace(/^On /, '');
+  // Prediction level per person (Trainer / Sales only; others are not covered by the prediction).
+  const lvById = new Map();
+  try {
+    const { buildReportData } = await import('./predictionReports.js');
+    const data = await buildReportData({ includeMl: true }); // include the past-case people the prediction reports leave out
+    for (const team of ['Trainer', 'Sales']) for (const p of data[team].people) lvById.set(p.e.id, p.level);
+  } catch (err) { console.error('Manager feedback report: prediction levels unavailable:', err.message); }
+  for (const r of rows) { r.likely = lvById.get(r.employee_id) || '—'; r.sugg = suggestionFor(r.likely, r.state === 'Received' ? r.ai_rating : null, r.state === 'Received'); }
   const received = rows.filter((r) => r.state === 'Received');
   const pending = rows.filter((r) => r.state !== 'Received');
   if (!rows.length) return { message: `No manager PA/PIP feedback requests were sent for ${week}; report skipped.` };

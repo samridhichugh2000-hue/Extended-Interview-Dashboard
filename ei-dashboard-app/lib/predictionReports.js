@@ -555,7 +555,7 @@ export async function csmdUsageWindow(ids, T) {
   return out;
 }
 
-export async function buildReportData({ now = new Date(), employees, excludeIds = [] } = {}) {
+export async function buildReportData({ now = new Date(), employees, excludeIds = [], includeMl = false } = {}) {
   const skip = new Set([...excludeIds, ...ALWAYS_EXCLUDED]); // people HR asked to leave out of a particular send
   const all = (employees || (await getEmployees())).filter((e) => !skip.has(e.id));
   const todayIso = istDateString(now);
@@ -564,7 +564,7 @@ export async function buildReportData({ now = new Date(), employees, excludeIds 
   const out = {};
   for (const team of ['Trainer', 'Sales']) {
     const algoKey = team === 'Trainer' ? 'trainerPaAlgo' : 'salesPaAlgo';
-    const pool = all.filter((e) => e.team === team && (team === 'Trainer' ? !isAtm(e) : !isAsm(e)) && e[algoKey] && !ML.has(e.id) && e.active !== false && !e.resignedOn);
+    const pool = all.filter((e) => e.team === team && (includeMl || (team === 'Trainer' ? !isAtm(e) : !isAsm(e))) && e[algoKey] && (includeMl || !ML.has(e.id)) && e.active !== false && !e.resignedOn);
     const csmdNow = team === 'Sales' ? await csmdUsageWindow(pool.map((e) => e.id), T) : new Map();
     const csmd30 = team === 'Sales' ? await csmdUsageWindow(pool.map((e) => e.id), T30) : new Map();
     const people = pool.map((e) => {
@@ -578,7 +578,7 @@ export async function buildReportData({ now = new Date(), employees, excludeIds 
     const fired = people.filter((p) => p.algo.status === 'fired').sort((a, b) => (a.onStatus ? 1 : 0) - (b.onStatus ? 1 : 0) || a.e.name.localeCompare(b.e.name));
     const notOn = people.filter((p) => !p.onStatus && !p.sc.noScore).sort((a, b) => a.sc.wi - b.sc.wi);
     const notOnNoScore = people.filter((p) => !p.onStatus && p.sc.noScore);
-    out[team] = { pool: people.length, fired, notOn: [...notOn, ...notOnNoScore], T, T30 };
+    out[team] = { pool: people.length, people, fired, notOn: [...notOn, ...notOnNoScore], T, T30 };
   }
   return { ...out, now, todayIso };
 }
