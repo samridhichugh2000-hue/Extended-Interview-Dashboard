@@ -37,7 +37,7 @@ export function feedbackReportHtml({ week, received, pending }) {
     <div style="font-family:system-ui,Segoe UI,Roboto,sans-serif;font-size:14px;color:#1a1a1a;line-height:1.6;">
       <p>Hi,</p>
       ${received.length ? `<table style="border-collapse:collapse;width:100%;"><thead><tr>
-        <th style="${th}">Employee</th><th style="${th}">PA/PIP</th><th style="${th}">Manager</th><th style="${th}">Working harder?</th><th style="${th}">Results expected by when?</th><th style="${th}">Likely performer (prediction)</th><th style="${th}">Suggestion (with manager feedback)</th>
+        <th style="${th}">Employee</th><th style="${th}">PA/PIP</th><th style="${th}">Manager</th><th style="${th}">Working harder?</th><th style="${th}">Results expected by when?</th><th style="${th}">WorryIndex (Source: Prediction report)</th><th style="${th}">WorryIndex including Mgr Feedback (Source: Prediction report&amp;Feedback)</th>
       </tr></thead><tbody>${rows}</tbody></table>` : '<p>No manager feedback received yet this week.</p>'}
       ${pend}
       <p style="margin-top:18px;">Best Regards,<br/>Team HR</p>
@@ -54,7 +54,7 @@ async function feedbackReportXlsx(week, received, pending) {
     { header: 'PA/PIP', key: 'paPip', width: 34 }, { header: 'Manager', key: 'manager', width: 24 },
     { header: 'Working harder?', key: 'a1', width: 50 }, { header: 'Results expected by when?', key: 'a2', width: 50 },
     { header: 'Response', key: 'state', width: 14 },
-    { header: 'Likely performer (prediction)', key: 'likely', width: 20 }, { header: 'Suggestion (with manager feedback)', key: 'sugg', width: 40 },
+    { header: 'WorryIndex (Source: Prediction report)', key: 'likely', width: 26 }, { header: 'WorryIndex including Mgr Feedback (Source: Prediction report&Feedback)', key: 'sugg', width: 40 },
   ];
   for (const r of [...received, ...pending]) ws.addRow({ name: r.name, team: r.team, paPip: r.paPip, manager: r.manager_name, a1: r.a1 || '', a2: r.a2 || '', state: r.state === 'Received' ? 'Received' : 'Pending', likely: r.likely, sugg: `${r.sugg.level} (${r.sugg.note})` });
   ws.getRow(1).font = { bold: true };
