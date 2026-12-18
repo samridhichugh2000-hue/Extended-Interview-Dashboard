@@ -17,11 +17,11 @@ const LV_FILL = { 'High concern': '#F8CBAD', Watch: '#FFE699', OK: '#C6E0B4' };
 const RANK = { 'below average': 0, average: 1, 'above average': 2 };
 const SHORT = { 'below average': 'below', average: 'average', 'above average': 'above' };
 const wk = (w) => String(w || '').replace(/^\d{4}-/, '');
-export function suggestionFor(level, history = [], { week, answered = false, status = '' } = {}) {
+export function suggestionFor(level, history = [], { week, answered = false, status = '', resignedOn = null } = {}) {
   const hist = history.filter((h) => h.rating in RANK).slice(-4);
   const histText = hist.length ? `Manager feedback: ${hist.map((h) => `${wk(h.week)} ${SHORT[h.rating]}`).join(' → ')}` : 'Manager feedback: none rated yet';
   const i = STEPS.indexOf(level);
-  if (i < 0) return { level: level || '—', note: 'not scored by the prediction', histText };
+  if (i < 0) return { level: level || '—', note: resignedOn ? `Resigned on ${resignedOn} — not scored by the prediction` : 'not scored by the prediction', histText };
   const latest = hist.length && hist[hist.length - 1].week === week ? hist[hist.length - 1] : null;
   if (!latest) return { level, note: answered ? 'manager answered, not rated yet — unchanged' : 'no manager answer this week — unchanged', histText };
   const below = latest.rating === 'below average';
@@ -97,7 +97,7 @@ export async function sendManagerPipFeedbackReport({ to = process.env.MANAGER_FE
   await ensureManagerPipTable(db);
   const week = getIsoWeek(new Date());
   const rows = (await db.execute({
-    sql: `SELECT m.*, e.name, e.team, e.status FROM manager_pip_feedback m JOIN employees e ON e.id = m.employee_id
+    sql: `SELECT m.*, e.name, e.team, e.status, e.dor FROM manager_pip_feedback m JOIN employees e ON e.id = m.employee_id
           WHERE m.week = ? AND m.sent_at IS NOT NULL ORDER BY e.name ASC`,
     args: [week],
   })).rows;
@@ -115,7 +115,7 @@ export async function sendManagerPipFeedbackReport({ to = process.env.MANAGER_FE
   const histRows = ids.length ? (await db.execute({ sql: `SELECT employee_id, week, ai_rating FROM manager_pip_feedback WHERE state = 'Received' AND ai_rating IS NOT NULL AND employee_id IN (${ids.map(() => '?').join(',')}) ORDER BY week ASC`, args: ids })).rows : [];
   for (const r of rows) {
     r.likely = lvById.get(r.employee_id) || '—';
-    r.sugg = suggestionFor(r.likely, histRows.filter((h) => h.employee_id === r.employee_id).map((h) => ({ week: h.week, rating: h.ai_rating })), { week, answered: r.state === 'Received', status: r.status });
+    r.sugg = suggestionFor(r.likely, histRows.filter((h) => h.employee_id === r.employee_id).map((h) => ({ week: h.week, rating: h.ai_rating })), { week, answered: r.state === 'Received', status: r.status, resignedOn: r.dor || null });
   }
   const received = rows.filter((r) => r.state === 'Received');
   const pending = rows.filter((r) => r.state !== 'Received');
