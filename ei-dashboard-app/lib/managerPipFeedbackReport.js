@@ -101,6 +101,8 @@ export async function sendManagerPipFeedbackReport({ to = process.env.MANAGER_FE
           WHERE m.week = ? AND m.sent_at IS NOT NULL ORDER BY e.name ASC`,
     args: [week],
   })).rows;
+  // Resigned people (a resignation date on the dashboard) are left out of this report.
+  for (let k = rows.length - 1; k >= 0; k--) if (rows[k].dor) rows.splice(k, 1);
   const ids = [...new Set(rows.map((r) => r.employee_id))];
   const pips = ids.length ? (await db.execute({ sql: `SELECT employee_id, type, issued_on, review_by FROM pip_status WHERE employee_id IN (${ids.map(() => '?').join(',')})`, args: ids })).rows : [];
   const { paPipStatusLine } = await import('./managerPipFeedback.js');
