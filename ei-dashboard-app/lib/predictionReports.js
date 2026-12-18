@@ -337,7 +337,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old', csmd = null }) 
       if (L === 'Marking course inhouse') pts = Math.min(pts, 5); // capped +5
       if (L === 'Negative feedback on delivery') pts = -2 * (s.count || 1);
       if (L === 'Manager feedback below average (last feedback)') pts = -2;
-      if (L === 'Weekly progress email not received') pts = Math.max(-6, -2 * (s.count || 1)); // capped -6 (as for Sales)
+      if (L === 'Weekly progress email not received') pts = Math.max(-6, -2 * (s.count || 1)); // capped -6
     }
     if (pts) scoredLabels.add(L);
     add(DISPLAY[L] || L, pts, { data: sigData(e, s, WEEKLY.has(L) ? wkSince : since) });
@@ -721,7 +721,7 @@ function trainerWeightsSection() {
 // The weights behind the Sales suggested score, for the end of the email: dashboard weight vs the weight used here.
 export const SALES_WEIGHT_ROWS = [
     ['Weekly response quality (AI rating of each weekly check-in, last 4 weeks)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
-    ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 for every weekly report missed'],
+    ['Weekly report (progress email) not received (last 4 weeks only)', '−2 each', '−10 for every weekly report missed (no cap)'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−5 (same)'],
     ['Negative enquiry audit (last 4 weeks only)', '−5 each', '−5 each, max −10'],
     ['Negative HR incidents (last 4 weeks)', 'not scored', '−2 each, max −4'],
