@@ -4,17 +4,41 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const br = (s) => esc(s).split('\n').join('<br/>');
 
-// Likely performer = the dashboard prediction level. Suggestion = that level moved one step by this week's manager feedback
-// (below average -> one step worse, above average -> one step better, average / no answer -> unchanged).
+// WorryIndex = the prediction level (High concern / Watch / OK). "Including Mgr Feedback" never softens it: manager feedback can only
+// confirm or worsen the level. Satisfactory = average or above. history = the manager's rated answers for this person, oldest first
+// ({ week, rating }), the latest being this week's when answered.
+//   High concern + below satisfactory  -> High concern, immediate action (expedite the next stage)
+//   High concern + satisfactory        -> High concern, "manager feedback does not support the performance numbers"
+//   Watch        + below satisfactory  -> High concern (one step worse)
+//   OK           + below satisfactory  -> Watch ("numbers support, manager feedback below satisfactory")
+//   anything else                      -> unchanged
 const STEPS = ['OK', 'Watch', 'High concern'];
 const LV_FILL = { 'High concern': '#F8CBAD', Watch: '#FFE699', OK: '#C6E0B4' };
-export function suggestionFor(level, rating, answered = !!rating) {
+const RANK = { 'below average': 0, average: 1, 'above average': 2 };
+const SHORT = { 'below average': 'below', average: 'average', 'above average': 'above' };
+const wk = (w) => String(w || '').replace(/^\d{4}-/, '');
+export function suggestionFor(level, history = [], { week, answered = false, status = '' } = {}) {
+  const hist = history.filter((h) => h.rating in RANK).slice(-4);
+  const histText = hist.length ? `Manager feedback: ${hist.map((h) => `${wk(h.week)} ${SHORT[h.rating]}`).join(' → ')}` : 'Manager feedback: none rated yet';
   const i = STEPS.indexOf(level);
-  if (i < 0) return { level: level || '—', note: 'not scored by the prediction' };
-  const d = rating === 'below average' ? 1 : rating === 'above average' ? -1 : 0;
-  const j = Math.max(0, Math.min(2, i + d));
-  const note = !rating ? (answered ? 'manager answered, not rated yet — unchanged' : 'no manager answer yet') : d === 0 ? `manager: ${rating} — unchanged` : j === i ? `manager: ${rating} — already at the ${d > 0 ? 'highest' : 'lowest'} level` : `manager: ${rating} — moved from ${level}`;
-  return { level: STEPS[j], note };
+  if (i < 0) return { level: level || '—', note: 'not scored by the prediction', histText };
+  const latest = hist.length && hist[hist.length - 1].week === week ? hist[hist.length - 1] : null;
+  if (!latest) return { level, note: answered ? 'manager answered, not rated yet — unchanged' : 'no manager answer this week — unchanged', histText };
+  const below = latest.rating === 'below average';
+  let streak = 0; for (let k = hist.length - 1; k >= 0 && hist[k].rating === 'below average'; k--) streak++;
+  const prev = hist.length > 1 ? hist[hist.length - 2] : null;
+  const trend = !prev ? '' : RANK[latest.rating] < RANK[prev.rating] ? ' Feedback is declining.' : RANK[latest.rating] > RANK[prev.rating] ? ' Feedback is improving.' : '';
+  const nxt = /PIP/i.test(status) ? 'ATL review' : 'PIP';
+  if (level === 'High concern') {
+    if (below) return { level, note: `Performance numbers and manager feedback are both below satisfactory${streak > 1 ? ` (${streak} weeks in a row)` : ''}. Immediate action suggested — expedite ${nxt}.${trend}`, histText };
+    return { level, note: `Manager feedback (${latest.rating}) does not support the performance numbers — kept High concern.${trend}`, histText };
+  }
+  if (level === 'Watch') {
+    if (below) return { level: 'High concern', note: `Performance numbers say Watch and manager feedback is below satisfactory${streak > 1 ? ` (${streak} weeks in a row)` : ''} — moved to High concern.${trend}`, histText };
+    return { level, note: `Manager feedback (${latest.rating}) — unchanged.${trend}`, histText };
+  }
+  if (below) return { level: 'Watch', note: `Performance numbers support, but manager feedback is below satisfactory${streak > 1 ? ` (${streak} weeks in a row)` : ''} — moved to Watch.${trend}`, histText };
+  return { level, note: `Numbers and manager feedback (${latest.rating}) agree.${trend}`, histText };
 }
 const lvTd = (td, lv) => `<td style="${td}${LV_FILL[lv] ? `background:${LV_FILL[lv]};` : ''}"><b>${esc(lv)}</b>`;
 
@@ -28,7 +52,7 @@ export function feedbackReportHtml({ week, received, pending }) {
       <td style="${td}">${br(r.a1)}</td>
       <td style="${td}">${br(r.a2)}</td>
       ${lvTd(td, r.likely)}</td>
-      ${lvTd(td, r.sugg.level)}<br/><span style="font-size:11px;color:#555;">${esc(r.sugg.note)}</span></td>
+      ${lvTd(td, r.sugg.level)}<br/><span style="font-size:11px;color:#555;">${esc(r.sugg.note)}</span><br/><span style="font-size:11px;color:#777;">${esc(r.sugg.histText)}</span></td>
     </tr>`).join('');
   const pend = pending.length
     ? `<p style="margin-top:18px;"><b>Not yet responded (${pending.length}):</b></p><ul style="padding-left:18px;">${pending.map((r) => `<li>${esc(r.name)} — manager ${esc(r.manager_name)}</li>`).join('')}</ul>`
@@ -54,9 +78,9 @@ async function feedbackReportXlsx(week, received, pending) {
     { header: 'PA/PIP', key: 'paPip', width: 34 }, { header: 'Manager', key: 'manager', width: 24 },
     { header: 'Working harder?', key: 'a1', width: 50 }, { header: 'Results expected by when?', key: 'a2', width: 50 },
     { header: 'Response', key: 'state', width: 14 },
-    { header: 'WorryIndex (Source: Prediction report)', key: 'likely', width: 26 }, { header: 'WorryIndex including Mgr Feedback (Source: Prediction report&Feedback)', key: 'sugg', width: 40 },
+    { header: 'WorryIndex (Source: Prediction report)', key: 'likely', width: 26 }, { header: 'WorryIndex including Mgr Feedback (Source: Prediction report&Feedback)', key: 'sugg', width: 60 },
   ];
-  for (const r of [...received, ...pending]) ws.addRow({ name: r.name, team: r.team, paPip: r.paPip, manager: r.manager_name, a1: r.a1 || '', a2: r.a2 || '', state: r.state === 'Received' ? 'Received' : 'Pending', likely: r.likely, sugg: `${r.sugg.level} (${r.sugg.note})` });
+  for (const r of [...received, ...pending]) ws.addRow({ name: r.name, team: r.team, paPip: r.paPip, manager: r.manager_name, a1: r.a1 || '', a2: r.a2 || '', state: r.state === 'Received' ? 'Received' : 'Pending', likely: r.likely, sugg: `${r.sugg.level}\n${r.sugg.note}\n${r.sugg.histText}` });
   ws.getRow(1).font = { bold: true };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
   ws.views = [{ state: 'frozen', ySplit: 1 }];
@@ -88,7 +112,11 @@ export async function sendManagerPipFeedbackReport({ to = process.env.MANAGER_FE
     const data = await buildReportData({ includeMl: true }); // include the past-case people the prediction reports leave out
     for (const team of ['Trainer', 'Sales']) for (const p of data[team].people) lvById.set(p.e.id, p.level);
   } catch (err) { console.error('Manager feedback report: prediction levels unavailable:', err.message); }
-  for (const r of rows) { r.likely = lvById.get(r.employee_id) || '—'; r.sugg = suggestionFor(r.likely, r.state === 'Received' ? r.ai_rating : null, r.state === 'Received'); }
+  const histRows = ids.length ? (await db.execute({ sql: `SELECT employee_id, week, ai_rating FROM manager_pip_feedback WHERE state = 'Received' AND ai_rating IS NOT NULL AND employee_id IN (${ids.map(() => '?').join(',')}) ORDER BY week ASC`, args: ids })).rows : [];
+  for (const r of rows) {
+    r.likely = lvById.get(r.employee_id) || '—';
+    r.sugg = suggestionFor(r.likely, histRows.filter((h) => h.employee_id === r.employee_id).map((h) => ({ week: h.week, rating: h.ai_rating })), { week, answered: r.state === 'Received', status: r.status });
+  }
   const received = rows.filter((r) => r.state === 'Received');
   const pending = rows.filter((r) => r.state !== 'Received');
   if (!rows.length) return { message: `No manager PA/PIP feedback requests were sent for ${week}; report skipped.` };
