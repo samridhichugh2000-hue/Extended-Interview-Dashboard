@@ -20,7 +20,7 @@ export async function rateManagerPipFeedback(args) {
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
-    body: JSON.stringify({ model: 'gpt-5-mini', messages: [{ role: 'user', content: PROMPT(args) }], max_completion_tokens: 1500 }),
+    body: JSON.stringify({ model: 'gpt-5.4-mini', messages: [{ role: 'user', content: PROMPT(args) }], max_completion_tokens: 1500 }),
     signal: AbortSignal.timeout(30000),
   });
   if (!res.ok) throw new Error(`OpenAI rate request failed: ${res.status} ${await res.text().catch(() => '')}`);
