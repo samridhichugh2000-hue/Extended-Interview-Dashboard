@@ -337,6 +337,7 @@ export function suggestedScore(e, T, { isToday, variant = 'old', csmd = null }) 
       if (L === 'Marking course inhouse') pts = Math.min(pts, 5); // capped +5
       if (L === 'Negative feedback on delivery') pts = -2 * (s.count || 1);
       if (L === 'Manager feedback below average (last feedback)') pts = -2;
+      if (L === 'Weekly progress email not received') pts = Math.max(-6, -2 * (s.count || 1)); // capped -6 (as for Sales)
     }
     if (pts) scoredLabels.add(L);
     add(DISPLAY[L] || L, pts, { data: sigData(e, s, WEEKLY.has(L) ? wkSince : since) });
@@ -700,7 +701,7 @@ export const TRAINER_WEIGHT_ROWS = [
     ['Negative feedback on delivery', '−5 each', '−2 each'],
     ['Manager feedback below average (latest rated feedback)', '−5', '−2'],
     ['Weekly response quality (AI rating of each weekly check-in)', '+2 to −2 per response', '★5 +2, ★4 +1, ★3 0, ★2 −1, ★1 −2 (same)'],
-    ['Weekly progress email not received', '−2 each', '−2 each, not capped — but a soft signal: it can put a trainer on Watch, never on High concern by itself (High concern needs −9 or below from the other signals)'],
+    ['Weekly progress email not received', '−2 each, capped at −6', '−2 each up to −6 — and a soft signal: it can put a trainer on Watch, never on High concern by itself (High concern needs −9 or below from the other signals)'],
     ['Failure in exam / Passed exam', '−5 / +1', 'same'],
     ['No SC utilization in the last completed month (replaces the main-trainer count and zero-assignments points)', 'zero assignments −1', '0% SC utilization = −3 (not in the first 2 months)'],
     ['Marking course in-house', '+0.5 each', 'capped at +5 in total'],
@@ -963,7 +964,7 @@ export async function buildReports({ now = new Date(), greeting, excludeIds } = 
   };
 }
 
-export const REPORT_TO = ['HR@koenig-solutions.com'];
+export const REPORT_TO = ['HR@koenig-solutions.com', 'EA@koenig-solutions.com'];
 
 export async function sendPredictionReports({ to = REPORT_TO, cc, prefix = '', greeting, now } = {}) {
   const { sendMail } = await import('./graphMailer.js');
