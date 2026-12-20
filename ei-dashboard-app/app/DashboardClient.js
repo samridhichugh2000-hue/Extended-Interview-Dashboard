@@ -3616,8 +3616,8 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
   const [sortDir, setSortDir] = useState('desc');
   const onSort = (k) => { if (sortKey !== k) { setSortKey(k); setSortDir(TEXT_SORT_KEYS.has(k) ? 'asc' : 'desc'); } else if ((sortDir === 'asc') === TEXT_SORT_KEYS.has(k)) setSortDir(sortDir === 'asc' ? 'desc' : 'asc'); else { setSortKey('default'); setSortDir('desc'); } };
   const cards = [
-    ['fired', 'Needs Review', rows.filter((r) => r.status === 'fired').length, '244,63,94', '#F87171', (group === 'upto6' ? 'NR did not grow in every month' : 'NR did not grow in every quarter')],
-    ['clear', 'Clear', rows.filter((r) => r.status === 'clear').length, '20,184,166', '#5EEAD4', (group === 'upto6' ? 'NR grew every month' : 'NR grew every quarter')],
+    ['fired', 'Needs Review', rows.filter((r) => r.status === 'fired').length, '244,63,94', '#F87171', (group === 'upto6' ? 'NR did not grow in every month' : group === 'all' ? 'Latest period did not grow (new joiners: any month)' : 'Latest quarter did not grow vs the one before')],
+    ['clear', 'Clear', rows.filter((r) => r.status === 'clear').length, '20,184,166', '#5EEAD4', (group === 'upto6' ? 'NR grew every month' : group === 'all' ? 'Latest period grew (new joiners: every month)' : 'Latest quarter grew vs the one before')],
     ['missing', 'Not enough data', rows.filter((r) => r.status === 'no-data').length, '245,158,11', '#F59E0B', (group === 'upto6' ? 'Fewer than two full months, or NR not on file' : 'Fewer than two full quarters, or NR not on file')],
   ];
   const q = search.trim().toLowerCase();
@@ -3632,10 +3632,10 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
       <div style={{ ...card, padding: '16px 20px' }}>
         <div className="mono" style={{ fontSize: 10, letterSpacing: '.1em', color: '#A5A7FA', marginBottom: 6 }}>SALES · NR GROWTH</div>
         <div style={{ fontSize: 13.5, color: '#E4E6F0', lineHeight: 1.6 }}>
-          Acceptable performance is <b>growing NR</b>. Tenure up to 2 years: <b>constantly growing quarter on quarter</b> — every completed quarter since joining must be higher than the one before. Tenure over 2 years: <b>year on year, for the same quarter</b>.<br />
-          Needs Review when any quarter-on-quarter step did not grow (or, over 2 years, when the latest quarter is not above the same quarter last year).
+          Acceptable performance is <b>growing NR</b>. Tenure 6 months to 2 years: <b>growing quarter on quarter</b> — the latest quarter must be higher than the quarter before it (earlier quarters are shown for context). Once the current quarter is almost over, it counts as the latest quarter using NR to date. Up to 6 months: month on month, every full month since joining. Tenure over 2 years: <b>year on year, for the same quarter</b>.<br />
+          Needs Review when the latest quarter is not above the previous one (month on month: when any month did not grow; over 2 years, when the latest quarter is not above the same quarter last year).
         </div>
-        <div style={{ fontSize: 11.5, color: '#6E7488', marginTop: 6 }}>Uses NR (before salary and marketing cost). The in-progress quarter is shown for reference only. “Lead-quality NR” is information from the Good Leads file (Tier A and repeat sales) — it does not change the result. Preview only — nothing is issued.</div>
+        <div style={{ fontSize: 11.5, color: '#6E7488', marginTop: 6 }}>Uses NR (before salary and marketing cost). In the last quarter of its run the current quarter is counted to date; before that it is reference only. “Lead-quality NR” is information from the Good Leads file (Tier A and repeat sales) — it does not change the result. Preview only — nothing is issued.</div>
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {[['all', 'All salespeople', gCount(() => true)], ['upto6', 'Tenure up to 6 months · month on month', gCount((r) => r.monthly)], ['upto2', 'Tenure 6 months to 2 years · quarter on quarter', gCount((r) => !r.isAsm && !r.monthly && !r.yoy)], ['over2', 'Tenure over 2 years · year on year', gCount((r) => !r.isAsm && !r.monthly && r.yoy)], ['asm', 'Assistant Sales Managers', gCount((r) => r.isAsm)]].map(([key, label, n]) => (
@@ -3681,7 +3681,10 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
               {open && (
                 <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4', display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {r.note && <div style={{ color: '#F59E0B' }}>{r.note}</div>}
-                  {r.stepCount > 0 && <div style={{ color: '#A8AEC4' }}>{r.monthly ? 'Month-on-month test, every full month since joining' : r.yoy ? 'Year-on-year test' : 'Quarter-on-quarter test, every step since joining'} — <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.grewCount} of {r.stepCount} grew</b>{r.failed?.length ? <span style={{ color: '#F87171' }}> · did not grow: {r.failed.join(', ')}</span> : ''}</div>}
+                  {r.stepCount > 0 && (r.monthly || r.yoy
+                    ? <div style={{ color: '#A8AEC4' }}>{r.monthly ? 'Month-on-month test, every full month since joining' : 'Year-on-year test'} — <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.grewCount} of {r.stepCount} grew</b>{r.failed?.length ? <span style={{ color: '#F87171' }}> · did not grow: {r.failed.join(', ')}</span> : ''}</div>
+                    : <div style={{ color: '#A8AEC4' }}>Quarter-on-quarter test — latest quarter {r.latestLabel}{r.toDate ? ' (to date)' : ''} vs {r.compareLabel}: <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.change == null ? (r.latestNr > r.compareNr ? 'up' : 'not up') : `${r.change > 0 ? '+' : ''}${r.change}%`} · {r.status === 'fired' ? 'not growth' : 'growth'}</b><span style={{ color: '#6E7488' }}> · earlier quarters for context: {r.grewCount} of {r.stepCount} steps grew</span></div>)}
+                  {r.best && <div style={{ color: '#A8AEC4' }}>Best quarter: <b style={{ color: '#E4E6F0' }}>{INR_L(r.best.nr)}</b> ({r.best.quarter}) · latest quarter is <b style={{ color: r.best.flag ? '#F87171' : '#E4E6F0' }}>{r.best.ratio}%</b> of it{r.best.flag ? <span style={{ color: '#F87171', fontWeight: 700 }}> · ⚑ below 50% of best quarter</span> : ''}</div>}
                   <div style={{ display: 'flex', gap: 28, alignItems: 'flex-start', flexWrap: 'wrap' }}>
                     <div style={{ flex: '1 1 440px', minWidth: 320 }}><NrQuarterChart quarters={r.quarters} /></div>
                     <table style={{ borderCollapse: 'collapse', flex: '0 1 420px', fontSize: 12.5 }}>

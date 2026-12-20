@@ -23,6 +23,7 @@ export function salaryInr(e) {
   if (overseas) return { inr: s, note: `Overseas but ${s.toLocaleString('en-IN')} looks like INR — used as is` };
   return { inr: s, note: null };
 }
+export const isAtm = (e) => /assistant technical manager/i.test(e.designation || '');
 export const WINDOW_DAYS = { low: 90, high: 45 }; // tenure window by salary side
 
 const fmtDate = (raw) => {
@@ -54,6 +55,7 @@ export function newPaAlgoCondition1Rows(employees, todayIso = new Date(Date.now(
   const out = [];
   for (const e of employees) {
     if (e.team !== 'Trainer' || e.active === false || e.resignedOn) continue;
+    if (isAtm(e)) continue; // Assistant Technical Managers are not assessed in the New PA Algo
     if (e.lastWorkingDay && String(e.lastWorkingDay).slice(0, 10) < todayIso) continue;
     const c = computeCondition1(e);
     if (c.status === 'no-salary-data') { if ((e.tenure ?? 0) <= WINDOW_DAYS.low) out.push({ id: e.id, name: e.name, manager: e.manager || '—', doj: e.doj || '—', tenure: e.tenure ?? 0, ...c }); continue; }
@@ -99,6 +101,7 @@ export function newPaAlgoUtilRows(employees, cfg, todayIso = new Date(Date.now()
   const widest = { min: Math.min(cfg.low.minDays, cfg.high.minDays), max: Math.max(cfg.low.maxDays, cfg.high.maxDays) };
   for (const e of employees) {
     if (e.team !== 'Trainer' || e.active === false || e.resignedOn) continue;
+    if (isAtm(e)) continue; // Assistant Technical Managers are not assessed in the New PA Algo
     if (e.lastWorkingDay && String(e.lastWorkingDay).slice(0, 10) < todayIso) continue;
     const tenure = e.tenure ?? 0;
     const c = computeUtilCondition(e, cfg);
@@ -133,7 +136,11 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
   const have = (qi) => qMonths(qi).every((k) => nr.has(k));
   const sum = (qi) => qMonths(qi).reduce((t, k) => t + (nr.get(k) || 0), 0);
   const curQ = now.getUTCFullYear() * 4 + Math.floor(now.getUTCMonth() / 3);
-  const latest = curQ - 1;
+  // HR (2026-12-21): once the current quarter is almost over (75% of its days gone) it is counted as the LATEST quarter, using NR to date —
+  // otherwise the latest completed quarter is used. Applies to quarter on quarter and year on year.
+  const qStartMs = Date.UTC(Math.floor(curQ / 4), (curQ % 4) * 3, 1), qEndMs = Date.UTC(Math.floor(curQ / 4), (curQ % 4) * 3 + 3, 1);
+  const toDate = (Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - qStartMs) / (qEndMs - qStartMs) >= 0.75;
+  const latest = toDate ? curQ : curQ - 1;
   const tenure = e.tenure ?? 0;
   const yoy = tenure > 730;
   const cmp = yoy ? latest - 4 : latest - 1;
@@ -160,11 +167,11 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
   }
   quarters.sort((x, y) => x.idx - y.idx);
   for (const q of quarters) {
-    const judge = (o) => (o && !o.partial && !q.partial && !q.inProgress && !o.inProgress ? { pct: pctOf(q.nr, o.nr), up: q.nr > o.nr } : null);
+    const judge = (o) => (o && !o.partial && !q.partial && !o.inProgress && (!q.inProgress || q.latest) ? { pct: pctOf(q.nr, o.nr), up: q.nr > o.nr } : null);
     q.qoq = judge(quarters.find((x) => x.idx === q.idx - 1));
     q.yoy = judge(quarters.find((x) => x.idx === q.idx - 4));
   }
-  const base = { rule, tenure, yoy, latestLabel: QNAME(latest), compareLabel: QNAME(cmp), trail, quarters, inProgress: { quarter: QNAME(curQ), nr: Math.round(qtd) } };
+  const base = { rule, toDate, tenure, yoy, latestLabel: QNAME(latest), compareLabel: QNAME(cmp), trail, quarters, inProgress: { quarter: QNAME(curQ), nr: Math.round(qtd) } };
   if (!have(latest) || !have(cmp)) return { ...base, status: 'no-data', note: `NR for ${QNAME(latest)} and ${QNAME(cmp)} is not on file` };
   if (!fullQuarterAfterJoin(cmp) || !fullQuarterAfterJoin(latest)) return { ...base, status: 'no-data', note: `Joined ${e.doj} — fewer than two full quarters since joining` };
   const a = sum(latest), b = sum(cmp);
@@ -178,7 +185,12 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
     while (have(q - 1) && fullQuarterAfterJoin(q - 1)) { steps.unshift({ from: QNAME(q - 1), to: QNAME(q), fromNr: Math.round(sum(q - 1)), toNr: Math.round(sum(q)), change: pct(sum(q), sum(q - 1)), grew: sum(q) > sum(q - 1) }); q--; }
   }
   const grewCount = steps.filter((x) => x.grew).length;
-  const grew = grewCount === steps.length;
+  // Tenure up to 2 years (HR, 2026-12-21): judged on the LATEST completed quarter vs the one before it — higher = growth. Earlier steps are shown for context only.
+  const grew = yoy ? grewCount === steps.length : a > b;
+  // Best-quarter flag: the latest quarter is below 50% of the person's best full quarter since joining.
+  let best = null;
+  for (const q of quarters) if (!q.noData && !q.partial && !q.inProgress && (!best || q.nr > best.nr)) best = q;
+  const bestInfo = !yoy && best && best.nr > 0 ? { quarter: best.quarter, nr: best.nr, ratio: Math.round((a / best.nr) * 100), flag: a / best.nr < 0.5 } : null;
   let streak = 0; for (let i = steps.length - 1; i >= 0 && steps[i].grew; i--) streak++;
   const failed = steps.filter((x) => !x.grew).map((x) => `${x.to} vs ${x.from}`);
   const prior = null;
@@ -193,7 +205,7 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
       lucky = { nr: Math.round(tot), count: hit.length, pct: a > 0 ? Math.round((tot / a) * 100) : null };
     }
   }
-  return { ...base, status: grew ? 'clear' : 'fired', latestNr: Math.round(a), compareNr: Math.round(b), change, steps, grewCount, stepCount: steps.length, streak, failed, lucky };
+  return { ...base, status: grew ? 'clear' : 'fired', latestNr: Math.round(a), compareNr: Math.round(b), change, steps, grewCount, stepCount: steps.length, streak, failed, lucky, best: bestInfo };
 }
 
 // Tenure up to 6 months: month on month. Every completed calendar month since joining (full months only, as far back as NR history goes) must be
