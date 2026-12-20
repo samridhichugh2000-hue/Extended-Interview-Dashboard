@@ -640,7 +640,7 @@ function MissingFilterChips({ defs, active, onToggle }) {
   );
 }
 
-export default function DashboardClient({ employees, responses, mgrResponses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary }) {
+export default function DashboardClient({ employees, responses, mgrResponses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary, newPaAlgo }) {
   const [screen, setScreen] = useState('overview');
   const [papipTab, setPapipTab] = useState('cases');
   const [dept, setDept] = useState('Sales');
@@ -651,7 +651,7 @@ export default function DashboardClient({ employees, responses, mgrResponses, we
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex' }}>
-      <Sidebar screen={screen} dept={dept} go={go} njCount={newJoiners.length} deptCounts={deptCounts} graphCallsCount={graphMeetings.length} analysisCount={employees.filter((e) => e.active && (e.team === 'Sales' || e.team === 'Trainer') && latestRealAppraisal(e)).length} paAlgoCount={employees.filter((e) => e.trainerPaAlgo?.status === 'fired' || e.salesPaAlgo?.status === 'fired').length} paPipCount={employees.filter((e) => e.active && hasOngoingPaPip(e)).length} />
+      <Sidebar screen={screen} dept={dept} go={go} newPaAlgoCount={new Set([...((newPaAlgo || {}).c1 || []), ...((newPaAlgo || {}).c2 || []), ...((newPaAlgo || {}).c3 || []), ...((newPaAlgo || {}).c4 || []), ...((newPaAlgo || {}).sales || [])].filter((r) => r.status === 'fired' && !maternityNow(r.id)).map((r) => r.id)).size} njCount={newJoiners.length} deptCounts={deptCounts} graphCallsCount={graphMeetings.length} analysisCount={employees.filter((e) => e.active && (e.team === 'Sales' || e.team === 'Trainer') && latestRealAppraisal(e)).length} paAlgoCount={employees.filter((e) => e.trainerPaAlgo?.status === 'fired' || e.salesPaAlgo?.status === 'fired').length} paPipCount={employees.filter((e) => e.active && hasOngoingPaPip(e)).length} />
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <Topbar screen={screen} dept={dept} />
         <JobFailureBanner failedJobs={failedJobs} />
@@ -659,6 +659,7 @@ export default function DashboardClient({ employees, responses, mgrResponses, we
           {screen === 'overview' && <Overview employees={employees} newJoiners={newJoiners} deptCounts={deptCounts} go={go} setModal={setModal} />}
           {screen === 'dept' && <Dept key={dept} employees={employees} dept={dept} filter={filter} setFilter={setFilter} setModal={setModal} />}
           {screen === 'papip' && <PaPip employees={employees} filter={filter} setFilter={setFilter} setModal={setModal} tab={papipTab} setTab={setPapipTab} perfSummary={perfSummary} />}
+          {screen === 'newpaalgo' && <NewPaAlgo data={newPaAlgo || { c1: [], c2: [], c3: [], c4: [], sales: [] }} employees={employees} setModal={setModal} />}
           {screen === 'paalgo' && <PaAlgo employees={employees} filter={filter} setFilter={setFilter} setModal={setModal} />}
           {screen === 'worryindex' && <WorryIndex employees={employees} filter={filter} setFilter={setFilter} setModal={setModal} />}
           {screen === 'analysis' && <AnalysisPanel employees={employees} setModal={setModal} csmSeasonality={csmSeasonality} />}
@@ -1706,7 +1707,7 @@ function JobFailureBanner({ failedJobs }) {
   );
 }
 
-function Sidebar({ screen, dept, go, njCount, deptCounts, graphCallsCount, paAlgoCount, analysisCount, paPipCount }) {
+function Sidebar({ screen, dept, go, njCount, deptCounts, graphCallsCount, paAlgoCount, analysisCount, paPipCount, newPaAlgoCount }) {
   return (
     <div style={{ width: 240, flex: 'none', background: 'linear-gradient(180deg,rgba(99,102,241,0.10),rgba(168,85,247,0.04))', borderRight: '1px solid rgba(255,255,255,0.07)', padding: '22px 14px', display: 'flex', flexDirection: 'column', gap: 26, position: 'sticky', top: 0, height: '100vh' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 8px' }}>
@@ -1717,7 +1718,7 @@ function Sidebar({ screen, dept, go, njCount, deptCounts, graphCallsCount, paAlg
         <div className="mono" style={{ fontSize: 9.5, letterSpacing: '.16em', color: '#5C6178', padding: '0 10px 8px' }}>MONITOR</div>
         {NAV.map((n) => {
           const active = screen === n.screen && (!n.dept || n.dept === dept);
-          const count = n.screen === 'overview' ? njCount : n.screen === 'graphcalls' ? graphCallsCount : n.screen === 'analysis' ? analysisCount : n.screen === 'paalgo' ? paAlgoCount : n.screen === 'papip' ? paPipCount : n.dept && deptCounts[n.dept] !== undefined ? deptCounts[n.dept] : n.count;
+          const count = n.screen === 'overview' ? njCount : n.screen === 'graphcalls' ? graphCallsCount : n.screen === 'analysis' ? analysisCount : n.screen === 'paalgo' ? paAlgoCount : n.screen === 'newpaalgo' ? newPaAlgoCount : n.screen === 'papip' ? paPipCount : n.dept && deptCounts[n.dept] !== undefined ? deptCounts[n.dept] : n.count;
           return (
             <div key={n.label} onClick={() => go(n.screen, n.dept)}
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 10px', borderRadius: 9, cursor: 'pointer', fontSize: 13.5, background: active ? 'rgba(99,102,241,0.22)' : 'transparent', color: active ? '#FFFFFF' : '#9BA1B8', fontWeight: active ? 600 : 400, borderLeft: `2px solid ${active ? '#6366F1' : 'transparent'}` }}>
@@ -3341,6 +3342,417 @@ const PA_ALGO_MISSING_STATUSES = ['no-data', 'no-salary-data', 'no-country-data'
 // Under 3 months of tenure has no PA Algo criteria at all, so 'no-data' there is
 // nothing to evaluate yet, not a data gap — kept out of Missing data.
 const isPaAlgoMissing = (algo) => PA_ALGO_MISSING_STATUSES.includes(algo.status) && !/^No PA Algo criteria/.test(algo.rule || '');
+// ---------- NEW PA ALGO (Trainer conditions, added one step at a time) — separate from PaAlgo below ----------
+const NEW_PA_STATUS = {
+  fired: PA_ALGO_STATUS_STYLE.fired, clear: PA_ALGO_STATUS_STYLE.clear,
+  'no-data': PA_ALGO_STATUS_STYLE['no-data'], 'no-salary-data': PA_ALGO_STATUS_STYLE['no-salary-data'],
+};
+// Sorting for the New PA Algo lists: a "Sort by" select plus an ascending/descending toggle. Empty values always go last.
+function sortRows(list, key, dir, accessors) {
+  const get = accessors[key];
+  if (key === 'default' || !get) return list;
+  const m = dir === 'asc' ? 1 : -1;
+  return [...list].sort((a, b) => {
+    const x = get(a), y = get(b);
+    const xn = x == null || x === '', yn = y == null || y === '';
+    if (xn || yn) return xn && yn ? 0 : xn ? 1 : -1;
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * m || a.name.localeCompare(b.name);
+  });
+}
+// Clickable column header: click to sort by it, click again to reverse, a third click clears the sort.
+function SortHead({ label, k, sortKey, sortDir, onSort, right }) {
+  const active = sortKey === k;
+  return (
+    <span onClick={() => onSort(k)} title="Click to sort" style={{ cursor: 'pointer', userSelect: 'none', color: active ? '#A5A7FA' : undefined, textAlign: right ? 'right' : undefined }}>
+      {label}{active ? (sortDir === 'asc' ? ' ▲' : ' ▼') : <span style={{ opacity: 0.35 }}> ↕</span>}
+    </span>
+  );
+}
+const TEXT_SORT_KEYS = new Set(['name', 'manager']);
+const resultRank = (r) => (r.status === 'fired' ? 0 : r.status === 'clear' ? 1 : 2);
+const SORT_C1 = { name: (r) => r.name, manager: (r) => r.manager, tenure: (r) => r.tenure, salary: (r) => r.salaryInr, daysLeft: (r) => r.daysLeft, assign: (r) => r.clean, result: resultRank };
+const SORT_UTIL = { name: (r) => r.name, manager: (r) => r.manager, tenure: (r) => r.tenure, salary: (r) => r.salaryInr, util: (r) => r.avg, result: resultRank };
+const SORT_SALES = { name: (r) => r.name, manager: (r) => r.manager, tenure: (r) => r.tenure, compared: (r) => (r.yoy ? 1 : 0), latestNr: (r) => r.latestNr, compareNr: (r) => r.compareNr, change: (r) => r.change, grown: (r) => (r.stepCount ? r.grewCount / r.stepCount : null), result: resultRank };
+
+const MAT_PILL = { label: 'On maternity leave', bg: 'rgba(244,114,182,0.14)', color: '#F472B6', border: 'rgba(244,114,182,0.35)' };
+const MAT_ROW = { background: 'rgba(244,114,182,0.08)', borderLeft: '3px solid rgba(244,114,182,0.55)' };
+function NewPaCond1({ rows: allRows, employees, setModal }) {
+  const rows = allRows.filter((r) => !maternityNow(r.id)); // people on maternity leave are not assessed — listed at the bottom, in pink
+  const matRows = allRows.filter((r) => maternityNow(r.id));
+  const [statusFilter, setStatusFilter] = useState(null);
+  const [search, setSearch] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [sortKey, setSortKey] = useState('default');
+  const [sortDir, setSortDir] = useState('desc');
+  const onSort = (k) => { if (sortKey !== k) { setSortKey(k); setSortDir(TEXT_SORT_KEYS.has(k) ? 'asc' : 'desc'); } else if ((sortDir === 'asc') === TEXT_SORT_KEYS.has(k)) setSortDir(sortDir === 'asc' ? 'desc' : 'asc'); else { setSortKey('default'); setSortDir('desc'); } };
+  const count = (f) => rows.filter(f).length;
+  const cards = [
+    ['fired', 'Needs Review', count((r) => r.status === 'fired'), '244,63,94', '#F87171', 'Zero assignments as main trainer'],
+    ['clear', 'Clear', count((r) => r.status === 'clear'), '20,184,166', '#5EEAD4', 'Has at least one main-trainer assignment'],
+    ['missing', 'Missing data', count((r) => r.status === 'no-data' || r.status === 'no-salary-data'), '245,158,11', '#F59E0B', 'No assignment feed or no salary on file'],
+  ];
+  const q = search.trim().toLowerCase();
+  const shown0 = rows
+    .filter((r) => !statusFilter || (statusFilter === 'missing' ? r.status === 'no-data' || r.status === 'no-salary-data' : r.status === statusFilter))
+    .filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q));
+  const shown = [...sortRows(shown0, sortKey, sortDir, SORT_C1), ...(statusFilter ? [] : matRows.filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q)))];
+  const cols = '1.5fr 1.1fr 0.8fr 1fr 1fr 1.1fr 0.9fr 24px';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ ...card, padding: '16px 20px' }}>
+        <div className="mono" style={{ fontSize: 10, letterSpacing: '.1em', color: '#A5A7FA', marginBottom: 6 }}>STEP 1 · TRAINER · CONDITION 1</div>
+        <div style={{ fontSize: 13.5, color: '#E4E6F0', lineHeight: 1.6 }}>
+          Zero assignments as main trainer (a negative-feedback assignment does not count).<br />
+          <b>Up to 90 days</b> of tenure for trainers under 1.25 lac · <b>up to 45 days</b> for trainers at 1.25 lac or above.
+        </div>
+        <div style={{ fontSize: 11.5, color: '#6E7488', marginTop: 6 }}>Preview only — this tab proposes, it does not issue a PA or PIP. It is separate from the PA Algo tab. More conditions will be added one at a time.</div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 16 }}>
+        {cards.map(([key, label, n, rgb, color, sub]) => (
+          <div key={key} onClick={() => setStatusFilter(statusFilter === key ? null : key)} style={{ cursor: 'pointer', border: `1px solid rgba(${rgb},${statusFilter === key ? 0.7 : 0.28})`, background: `rgba(${rgb},0.06)`, borderRadius: 16, padding: '16px 20px' }}>
+            <div style={{ fontSize: 12, color }}>{label}</div>
+            <div className="disp" style={{ fontSize: 30, fontWeight: 600, color: '#fff', lineHeight: 1.2 }}>{n}</div>
+            <div style={{ fontSize: 11.5, color: '#8A90A8' }}>{sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
+      </div>
+      <div style={{ ...card, overflow: 'hidden' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: cols, padding: '11px 18px', fontFamily: 'var(--font-ibm-plex-mono)', fontSize: 9.5, letterSpacing: '.09em', color: '#5C6178', textTransform: 'uppercase', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+          <SortHead label="Employee" k="name" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Manager" k="manager" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Joined" k="tenure" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Salary side" k="salary" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Tenure / window" k="daysLeft" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Main-trainer assignments" k="assign" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Result" k="result" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><span />
+        </div>
+        {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No trainers in their window match.</div>}
+        {shown.map((r) => {
+          const st = maternityNow(r.id) ? MAT_PILL : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const emp = employees.find((x) => x.id === r.id);
+          const open = openId === r.id;
+          return (
+            <Fragment key={r.id}>
+              <div className="hoverrow" onClick={() => emp && setModal(decorate(emp))} style={{ display: 'grid', gridTemplateColumns: cols, padding: '14px 18px', alignItems: 'center', borderBottom: open ? 'none' : '1px solid rgba(255,255,255,0.05)', fontSize: 12.5, cursor: 'pointer', ...(maternityNow(r.id) ? MAT_ROW : {}) }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span style={{ fontWeight: 600 }}>{r.name}</span><span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>{r.id}</span><MaternityBadge e={r} /></div>
+                <span style={{ color: '#A8AEC4' }}>{r.manager}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.doj}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.salaryLabel || 'No salary on file'}{r.salaryNote && <div style={{ fontSize: 10.5, color: '#6E7488', marginTop: 2 }}>{r.salaryNote}</div>}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.window ? <>Day <b style={{ color: '#E4E6F0' }}>{r.tenure}</b> of {r.window}<span style={{ color: '#6E7488' }}> · {r.daysLeft} left</span></> : `Day ${r.tenure}`}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.total == null ? '—' : <><b style={{ color: r.clean ? '#5EEAD4' : '#F87171' }}>{r.clean}</b> counted{r.excluded ? <span style={{ color: '#F59E0B' }}> · {r.excluded} excluded (-ve feedback)</span> : ''}<span style={{ color: '#6E7488' }}> · {r.total} total</span></>}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
+              </div>
+              {open && (
+                <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4' }}>
+                  {r.assignments?.length ? (
+                    <table style={{ borderCollapse: 'collapse', minWidth: 520 }}>
+                      <thead><tr>{['Assignment', 'Course', 'Start date', 'Counted?'].map((h) => <th key={h} style={{ textAlign: 'left', padding: '4px 14px 4px 0', fontWeight: 500, color: '#6E7488' }}>{h}</th>)}</tr></thead>
+                      <tbody>{r.assignments.map((a) => <tr key={a.id}><td style={{ padding: '3px 14px 3px 0' }}>{a.id}</td><td style={{ padding: '3px 14px 3px 0' }}>{a.course}</td><td style={{ padding: '3px 14px 3px 0' }}>{a.start}</td><td style={{ padding: '3px 0', color: a.negative ? '#F59E0B' : '#5EEAD4' }}>{a.negative ? 'No — negative feedback' : 'Yes'}</td></tr>)}</tbody>
+                    </table>
+                  ) : <span>{r.status === 'no-data' ? 'No assignment data has been synced for this person yet.' : r.status === 'no-salary-data' ? 'No salary on file, so the 45/90-day window cannot be chosen.' : 'No main-trainer assignment on file since joining.'}</span>}
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function NewPaUtilCond({ rows: allRows, employees, setModal, step, threshold, lowBand, highBand, windowText }) {
+  const rows = allRows.filter((r) => !maternityNow(r.id));
+  const matRows = allRows.filter((r) => maternityNow(r.id));
+  const [statusFilter, setStatusFilter] = useState(null);
+  const [search, setSearch] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [sortKey, setSortKey] = useState('default');
+  const [sortDir, setSortDir] = useState('desc');
+  const onSort = (k) => { if (sortKey !== k) { setSortKey(k); setSortDir(TEXT_SORT_KEYS.has(k) ? 'asc' : 'desc'); } else if ((sortDir === 'asc') === TEXT_SORT_KEYS.has(k)) setSortDir(sortDir === 'asc' ? 'desc' : 'asc'); else { setSortKey('default'); setSortDir('desc'); } };
+  const miss = (r) => r.status === 'no-data' || r.status === 'no-salary-data';
+  const cards = [
+    ['fired', 'Needs Review', rows.filter((r) => r.status === 'fired').length, '244,63,94', '#F87171', `Average utilization below ${threshold}%`],
+    ['clear', 'Clear', rows.filter((r) => r.status === 'clear').length, '20,184,166', '#5EEAD4', `${threshold}% or more`],
+    ['missing', 'Missing data', rows.filter(miss).length, '245,158,11', '#F59E0B', 'No utilization synced or no salary on file'],
+  ];
+  const q = search.trim().toLowerCase();
+  const shown0 = rows
+    .filter((r) => !statusFilter || (statusFilter === 'missing' ? miss(r) : r.status === statusFilter))
+    .filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q));
+  const shown = [...sortRows(shown0, sortKey, sortDir, SORT_UTIL), ...(statusFilter ? [] : matRows.filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q)))];
+  const cols = '1.5fr 1.1fr 0.8fr 1fr 1.2fr 1.3fr 0.9fr 24px';
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ ...card, padding: '16px 20px' }}>
+        <div className="mono" style={{ fontSize: 10, letterSpacing: '.1em', color: '#A5A7FA', marginBottom: 6 }}>STEP {step} · TRAINER · CONDITION {step}</div>
+        <div style={{ fontSize: 13.5, color: '#E4E6F0', lineHeight: 1.6 }}>
+          Less than <b>{threshold}% utilization {windowText}</b>, averaged over the months that have data.<br />
+          <b>{lowBand}</b> of tenure for trainers under 1.25 lac · <b>{highBand}</b> for trainers at 1.25 lac or above. Overseas salaries (USD) are converted to INR before the split.
+        </div>
+        <div style={{ fontSize: 11.5, color: '#6E7488', marginTop: 6 }}>The current month is included even though it is still in progress. Preview only — nothing is issued.</div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 16 }}>
+        {cards.map(([key, label, n, rgb, color, sub]) => (
+          <div key={key} onClick={() => setStatusFilter(statusFilter === key ? null : key)} style={{ cursor: 'pointer', border: `1px solid rgba(${rgb},${statusFilter === key ? 0.7 : 0.28})`, background: `rgba(${rgb},0.06)`, borderRadius: 16, padding: '16px 20px' }}>
+            <div style={{ fontSize: 12, color }}>{label}</div>
+            <div className="disp" style={{ fontSize: 30, fontWeight: 600, color: '#fff', lineHeight: 1.2 }}>{n}</div>
+            <div style={{ fontSize: 11.5, color: '#8A90A8' }}>{sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
+      </div>
+      <div style={{ ...card, overflow: 'hidden' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: cols, padding: '11px 18px', fontFamily: 'var(--font-ibm-plex-mono)', fontSize: 9.5, letterSpacing: '.09em', color: '#5C6178', textTransform: 'uppercase', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+          <SortHead label="Employee" k="name" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Manager" k="manager" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Joined" k="tenure" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Salary side" k="salary" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Tenure band" k="tenure" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label={`Utilization (${windowText.replace(/^in the /, '')})`} k="util" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Result" k="result" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><span />
+        </div>
+        {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No trainers in these tenure bands match.</div>}
+        {shown.map((r) => {
+          const st = maternityNow(r.id) ? MAT_PILL : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const emp = employees.find((x) => x.id === r.id);
+          const open = openId === r.id;
+          return (
+            <Fragment key={r.id}>
+              <div className="hoverrow" onClick={() => emp && setModal(decorate(emp))} style={{ display: 'grid', gridTemplateColumns: cols, padding: '14px 18px', alignItems: 'center', borderBottom: open ? 'none' : '1px solid rgba(255,255,255,0.05)', fontSize: 12.5, cursor: 'pointer', ...(maternityNow(r.id) ? MAT_ROW : {}) }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span style={{ fontWeight: 600 }}>{r.name}</span><span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>{r.id}</span><MaternityBadge e={r} /></div>
+                <span style={{ color: '#A8AEC4' }}>{r.manager}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.doj}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.salaryLabel || 'No salary on file'}{r.salaryNote && <div style={{ fontSize: 10.5, color: '#6E7488', marginTop: 2 }}>{r.salaryNote}</div>}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.bandLabel || '—'}<span style={{ color: '#6E7488' }}> · day {r.tenure}</span></span>
+                <span style={{ color: '#A8AEC4' }}>{r.avg == null ? '—' : <><b style={{ color: r.avg < threshold ? '#F87171' : '#5EEAD4' }}>{r.avg}%</b> avg<span style={{ color: '#6E7488' }}> · {r.monthsUsed} month{r.monthsUsed === 1 ? '' : 's'} of data</span></>}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
+              </div>
+              {open && (
+                <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4' }}>
+                  {r.months?.length ? (
+                    <table style={{ borderCollapse: 'collapse', minWidth: 460 }}>
+                      <thead><tr>{['Month', 'SC util', 'Non-SC util (capped)', 'Utilization'].map((h) => <th key={h} style={{ textAlign: 'left', padding: '4px 14px 4px 0', fontWeight: 500, color: '#6E7488' }}>{h}</th>)}</tr></thead>
+                      <tbody>{r.months.map((m) => <tr key={m.month}><td style={{ padding: '3px 14px 3px 0' }}>{m.month}{m.current ? <span style={{ color: '#6E7488' }}> (in progress)</span> : ''}</td><td style={{ padding: '3px 14px 3px 0' }}>{m.sc != null ? `${m.sc}%` : '—'}</td><td style={{ padding: '3px 14px 3px 0' }}>{m.nonSc != null ? `${m.nonSc}%` : '—'}</td><td style={{ padding: '3px 0', fontWeight: 600, color: m.util != null && m.util < threshold ? '#F87171' : '#E4E6F0' }}>{m.util != null ? `${m.util}%` : '—'}</td></tr>)}</tbody>
+                    </table>
+                  ) : <span>{r.status === 'no-salary-data' ? 'No salary on file, so the tenure band cannot be chosen.' : 'No utilization has been synced for this person yet.'}</span>}
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const INR_L = (n) => (n == null ? '—' : `₹${(n / 100000).toFixed(2)}L`);
+// Quarter-wise NR columns for one salesperson (single series, so no legend; the table beside it is the data view).
+const inrShort = (n) => (Math.abs(n) >= 1e7 ? `${(n / 1e7).toFixed(1)}Cr` : `${(n / 1e5).toFixed(1)}L`);
+function NrQuarterChart({ quarters }) {
+  const [hover, setHover] = useState(null);
+  if (!quarters?.length) return <div style={{ color: '#6E7488' }}>No quarter-wise NR on file.</div>;
+  const W = 560, H = 250, PL = 46, PR = 12, PT = 26, PB = 40;
+  const vals = quarters.filter((q) => !q.noData).map((q) => q.nr);
+  // clean axis steps (1, 2, 2.5, 5 x 10^k), three intervals or so
+  const rawLo = Math.min(0, ...vals), rawHi = Math.max(0, ...vals) || 1;
+  const rough = (rawHi - rawLo) / 3, mag = 10 ** Math.floor(Math.log10(rough)), unit = [1, 2, 2.5, 5, 10].find((m) => m * mag >= rough) * mag;
+  const lo = Math.floor(rawLo / unit) * unit, hi = Math.ceil((rawHi * 1.08) / unit) * unit;
+  const y = (v) => PT + ((hi - v) / (hi - lo)) * (H - PT - PB);
+  const step = (W - PL - PR) / quarters.length, bw = Math.min(24, step * 0.5);
+  const ticks = Array.from({ length: Math.round((hi - lo) / unit) + 1 }, (_, i) => lo + unit * i);
+  const col = '#338ced';
+  // 4px rounded data end, square at the baseline
+  const bar = (x, v) => {
+    const y0 = y(0), y1 = y(v), r = Math.min(4, Math.abs(y0 - y1) / 2, bw / 2), up = v >= 0;
+    if (Math.abs(y0 - y1) < 1) return `M${x},${y0}h${bw}`;
+    return up
+      ? `M${x},${y0}L${x},${y1 + r}Q${x},${y1} ${x + r},${y1}L${x + bw - r},${y1}Q${x + bw},${y1} ${x + bw},${y1 + r}L${x + bw},${y0}Z`
+      : `M${x},${y0}L${x},${y1 - r}Q${x},${y1} ${x + r},${y1}L${x + bw - r},${y1}Q${x + bw},${y1} ${x + bw},${y1 - r}L${x + bw},${y0}Z`;
+  };
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 560, height: 'auto', display: 'block' }} role="img" aria-label="Quarter-wise NR">
+      {ticks.map((t) => (
+        <g key={t}>
+          <line x1={PL} x2={W - PR} y1={y(t)} y2={y(t)} stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
+          <text x={PL - 6} y={y(t) + 3.5} textAnchor="end" fontSize="9.5" fill="#6E7488">{inrShort(t)}</text>
+        </g>
+      ))}
+      <line x1={PL} x2={W - PR} y1={y(0)} y2={y(0)} stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+      {quarters.map((q, i) => {
+        const x = PL + step * i + (step - bw) / 2;
+        const labelY = q.nr >= 0 ? y(q.nr) - 6 : y(q.nr) + 13;
+        return (
+          <g key={q.quarter} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} style={{ cursor: 'default' }}>
+            <rect x={PL + step * i} y={PT - 6} width={step} height={H - PT - PB + 6} fill="transparent" />
+            {q.noData ? <text x={x + bw / 2} y={y(0) - 8} textAnchor="middle" fontSize="9.5" fill="#6E7488">No data</text> : <path d={bar(x, q.nr)} fill={q.inProgress ? 'rgba(51,140,237,0.28)' : col} stroke={q.inProgress ? col : 'none'} strokeDasharray={q.inProgress ? '3 3' : undefined} strokeWidth="1.2" opacity={hover != null && hover !== i ? 0.55 : 1} />}
+            {!q.noData && <text x={x + bw / 2} y={labelY} textAnchor="middle" fontSize="10" fill="#C7CBDA">{inrShort(q.nr)}</text>}
+            <text x={x + bw / 2} y={H - PB + 15} textAnchor="middle" fontSize="10" fill="#A8AEC4">{q.quarter.replace(' 20', " '")}</text>
+            {q.noData ? <text x={x + bw / 2} y={H - PB + 27} textAnchor="middle" fontSize="8.5" fill="#6E7488">not joined</text> : (q.latest || q.compared || q.inProgress || q.partial) && <text x={x + bw / 2} y={H - PB + 27} textAnchor="middle" fontSize="8.5" fill="#6E7488">{q.inProgress ? 'in progress' : q.latest ? 'latest' : q.compared ? 'compared' : 'part qtr'}</text>}
+          </g>
+        );
+      })}
+      {hover != null && (() => {
+        const q = quarters[hover];
+        const g = (o) => (o ? `${o.pct == null ? (o.up ? '▲ up' : '▼ down') : `${o.up ? '▲' : '▼'} ${Math.abs(o.pct)}%`}` : '—');
+        const tx = Math.min(Math.max(PL + step * hover + step / 2 - 78, PL), W - PR - 156);
+        return (
+          <g pointerEvents="none">
+            <rect x={tx} y={2} width="156" height="40" rx="6" fill="#161A2B" stroke="rgba(255,255,255,0.18)" />
+            <text x={tx + 8} y={16} fontSize="10.5" fill="#E4E6F0" fontWeight="600">{q.quarter}{q.inProgress ? ' (in progress)' : ''} · {q.noData ? `No data · Joined ${q.joined}` : INR_L(q.nr)}</text>
+            <text x={tx + 8} y={32} fontSize="10" fill="#A8AEC4">vs previous qtr {g(q.qoq)}{q.yoy ? ` · yr ${g(q.yoy)}` : ''}</text>
+          </g>
+        );
+      })()}
+    </svg>
+  );
+}
+
+function NewPaSales({ rows: allRows0, employees, setModal }) {
+  const [group, setGroup] = useState('all'); // all | upto2 | over2
+  const inGroup = (r) => (group === 'asm' ? r.isAsm : group === 'all' ? true : group === 'upto6' ? r.monthly : !r.isAsm && !r.monthly && (group === 'over2' ? r.yoy : !r.yoy));
+  const allRows = allRows0.filter(inGroup);
+  const rows = allRows.filter((r) => !maternityNow(r.id));
+  const matRows = allRows.filter((r) => maternityNow(r.id));
+  const gCount = (f) => allRows0.filter((r) => !maternityNow(r.id) && f(r)).length;
+  const [statusFilter, setStatusFilter] = useState(null);
+  const [search, setSearch] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [sortKey, setSortKey] = useState('default');
+  const [sortDir, setSortDir] = useState('desc');
+  const onSort = (k) => { if (sortKey !== k) { setSortKey(k); setSortDir(TEXT_SORT_KEYS.has(k) ? 'asc' : 'desc'); } else if ((sortDir === 'asc') === TEXT_SORT_KEYS.has(k)) setSortDir(sortDir === 'asc' ? 'desc' : 'asc'); else { setSortKey('default'); setSortDir('desc'); } };
+  const cards = [
+    ['fired', 'Needs Review', rows.filter((r) => r.status === 'fired').length, '244,63,94', '#F87171', (group === 'upto6' ? 'NR did not grow in every month' : 'NR did not grow in every quarter')],
+    ['clear', 'Clear', rows.filter((r) => r.status === 'clear').length, '20,184,166', '#5EEAD4', (group === 'upto6' ? 'NR grew every month' : 'NR grew every quarter')],
+    ['missing', 'Not enough data', rows.filter((r) => r.status === 'no-data').length, '245,158,11', '#F59E0B', (group === 'upto6' ? 'Fewer than two full months, or NR not on file' : 'Fewer than two full quarters, or NR not on file')],
+  ];
+  const q = search.trim().toLowerCase();
+  const shown0 = rows
+    .filter((r) => !statusFilter || (statusFilter === 'missing' ? r.status === 'no-data' : r.status === statusFilter))
+    .filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q));
+  const shown = [...sortRows(shown0, sortKey, sortDir, SORT_SALES), ...(statusFilter ? [] : matRows.filter((r) => !q || r.name.toLowerCase().includes(q) || String(r.id).toLowerCase().includes(q)))];
+  const cols = '1.5fr 1.1fr 0.9fr 1.1fr 1.1fr 1.1fr 0.8fr 0.9fr 24px';
+  const yrs = (d) => `${Math.floor(d / 365)}y ${Math.floor((d % 365) / 30)}m`;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ ...card, padding: '16px 20px' }}>
+        <div className="mono" style={{ fontSize: 10, letterSpacing: '.1em', color: '#A5A7FA', marginBottom: 6 }}>SALES · NR GROWTH</div>
+        <div style={{ fontSize: 13.5, color: '#E4E6F0', lineHeight: 1.6 }}>
+          Acceptable performance is <b>growing NR</b>. Tenure up to 2 years: <b>constantly growing quarter on quarter</b> — every completed quarter since joining must be higher than the one before. Tenure over 2 years: <b>year on year, for the same quarter</b>.<br />
+          Needs Review when any quarter-on-quarter step did not grow (or, over 2 years, when the latest quarter is not above the same quarter last year).
+        </div>
+        <div style={{ fontSize: 11.5, color: '#6E7488', marginTop: 6 }}>Uses NR (before salary and marketing cost). The in-progress quarter is shown for reference only. “Lead-quality NR” is information from the Good Leads file (Tier A and repeat sales) — it does not change the result. Preview only — nothing is issued.</div>
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {[['all', 'All salespeople', gCount(() => true)], ['upto6', 'Tenure up to 6 months · month on month', gCount((r) => r.monthly)], ['upto2', 'Tenure 6 months to 2 years · quarter on quarter', gCount((r) => !r.isAsm && !r.monthly && !r.yoy)], ['over2', 'Tenure over 2 years · year on year', gCount((r) => !r.isAsm && !r.monthly && r.yoy)], ['asm', 'Assistant Sales Managers', gCount((r) => r.isAsm)]].map(([key, label, n]) => (
+          <div key={key} onClick={() => { setGroup(key); setStatusFilter(null); setOpenId(null); }} style={{ cursor: 'pointer', border: `1px solid ${group === key ? 'rgba(20,184,166,0.45)' : 'rgba(255,255,255,0.1)'}`, background: group === key ? 'rgba(20,184,166,0.16)' : 'rgba(255,255,255,0.03)', color: group === key ? '#5EEAD4' : '#A8AEC4', borderRadius: 10, padding: '8px 14px', fontSize: 12.5, fontWeight: 600, display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span>{label}</span><span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>{n}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 16 }}>
+        {cards.map(([key, label, n, rgb, color, sub]) => (
+          <div key={key} onClick={() => setStatusFilter(statusFilter === key ? null : key)} style={{ cursor: 'pointer', border: `1px solid rgba(${rgb},${statusFilter === key ? 0.7 : 0.28})`, background: `rgba(${rgb},0.06)`, borderRadius: 16, padding: '16px 20px' }}>
+            <div style={{ fontSize: 12, color }}>{label}</div>
+            <div className="disp" style={{ fontSize: 30, fontWeight: 600, color: '#fff', lineHeight: 1.2 }}>{n}</div>
+            <div style={{ fontSize: 11.5, color: '#8A90A8' }}>{sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
+      </div>
+      <div style={{ ...card, overflow: 'hidden' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: cols, padding: '11px 18px', fontFamily: 'var(--font-ibm-plex-mono)', fontSize: 9.5, letterSpacing: '.09em', color: '#5C6178', textTransform: 'uppercase', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+          <SortHead label="Employee" k="name" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Manager" k="manager" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Tenure" k="tenure" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Compared as" k="compared" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Latest quarter NR" k="latestNr" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Compared with" k="compareNr" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Latest change · quarters grown" k="change" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><SortHead label="Result" k="result" sortKey={sortKey} sortDir={sortDir} onSort={onSort} /><span />
+        </div>
+        {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No salespeople match.</div>}
+        {shown.map((r) => {
+          const st = maternityNow(r.id) ? MAT_PILL : r.status === 'no-data' ? { ...PA_ALGO_STATUS_STYLE['no-data'], label: 'Not enough data' } : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const emp = employees.find((x) => x.id === r.id);
+          const open = openId === r.id;
+          return (
+            <Fragment key={r.id}>
+              <div className="hoverrow" onClick={() => emp && setModal(decorate(emp))} style={{ display: 'grid', gridTemplateColumns: cols, padding: '14px 18px', alignItems: 'center', borderBottom: open ? 'none' : '1px solid rgba(255,255,255,0.05)', fontSize: 12.5, cursor: 'pointer', ...(maternityNow(r.id) ? MAT_ROW : {}) }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span style={{ fontWeight: 600 }}>{r.name}</span><span className="mono" style={{ fontSize: 10.5, color: '#6E7488' }}>{r.id} · {r.designation}</span><MaternityBadge e={r} /></div>
+                <span style={{ color: '#A8AEC4' }}>{r.manager}</span>
+                <span style={{ color: '#A8AEC4' }}>{yrs(r.tenure)}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.rule}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.latestNr == null ? '—' : <><b style={{ color: '#E4E6F0' }}>{INR_L(r.latestNr)}</b><span style={{ color: '#6E7488' }}> · {r.latestLabel}</span></>}</span>
+                <span style={{ color: '#A8AEC4' }}>{r.compareNr == null ? '—' : <>{INR_L(r.compareNr)}<span style={{ color: '#6E7488' }}> · {r.compareLabel}</span></>}</span>
+                <span style={{ color: r.status === 'fired' ? '#F87171' : r.status === 'clear' ? '#5EEAD4' : '#6E7488', fontWeight: 600 }}>{r.change == null ? (r.status === 'no-data' ? '—' : 'n/a') : `${r.change > 0 ? '+' : ''}${r.change}%`}{r.stepCount > 1 && <div style={{ fontSize: 10.5, fontWeight: 400, color: r.grewCount === r.stepCount ? '#5EEAD4' : '#F59E0B', marginTop: 2 }}>{r.grewCount} of {r.stepCount} {r.monthly ? 'months' : 'quarters'} grew</div>}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
+              </div>
+              {open && (
+                <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {r.note && <div style={{ color: '#F59E0B' }}>{r.note}</div>}
+                  {r.stepCount > 0 && <div style={{ color: '#A8AEC4' }}>{r.monthly ? 'Month-on-month test, every full month since joining' : r.yoy ? 'Year-on-year test' : 'Quarter-on-quarter test, every step since joining'} — <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.grewCount} of {r.stepCount} grew</b>{r.failed?.length ? <span style={{ color: '#F87171' }}> · did not grow: {r.failed.join(', ')}</span> : ''}</div>}
+                  <div style={{ display: 'flex', gap: 28, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                    <div style={{ flex: '1 1 440px', minWidth: 320 }}><NrQuarterChart quarters={r.quarters} /></div>
+                    <table style={{ borderCollapse: 'collapse', flex: '0 1 420px', fontSize: 12.5 }}>
+                      <thead><tr>
+                        <th style={{ textAlign: 'left', padding: '4px 16px 8px 0', fontWeight: 500, color: '#6E7488' }}>{r.monthly ? 'Month' : 'Quarter'}</th>
+                        <th style={{ textAlign: 'right', padding: '4px 16px 8px 0', fontWeight: 500, color: '#6E7488' }}>NR</th>
+                        <th style={{ textAlign: 'right', padding: '4px 0 8px 0', fontWeight: 500, color: r.yoy ? '#6E7488' : '#A5A7FA' }}>Growth vs previous {r.monthly ? 'month' : 'quarter'}{r.yoy ? '' : ' (the test)'}</th>
+                        {r.yoy && <th style={{ textAlign: 'right', padding: '4px 0 8px 16px', fontWeight: 500, color: '#A5A7FA' }}>vs same quarter last year (the test)</th>}
+                      </tr></thead>
+                      <tbody>
+                        {(r.quarters || []).map((q) => {
+                          const cell = (o, emphasis) => !o ? <span style={{ color: '#6E7488' }}>{q.inProgress ? 'in progress' : q.partial ? 'part quarter' : '—'}</span>
+                            : <span style={{ color: o.up ? '#5EEAD4' : '#F87171', fontWeight: emphasis ? 700 : 500 }}>{o.up ? '▲' : '▼'} {o.pct == null ? (o.up ? 'up from nil' : 'down') : `${o.up ? '+' : ''}${o.pct}%`}</span>;
+                          if (q.noData) return (
+                            <tr key={q.quarter} style={{ borderTop: '1px solid rgba(255,255,255,0.06)', color: '#6E7488' }}>
+                              <td style={{ padding: '6px 16px 6px 0' }}>{q.quarter}</td>
+                              <td colSpan={r.yoy ? 3 : 2} style={{ padding: '6px 0', textAlign: 'right' }}>No data · Joined {q.joined}</td>
+                            </tr>
+                          );
+                          return (
+                            <tr key={q.quarter} style={{ borderTop: '1px solid rgba(255,255,255,0.06)', color: q.inProgress ? '#6E7488' : '#E4E6F0' }}>
+                              <td style={{ padding: '6px 16px 6px 0' }}>{q.quarter}{q.inProgress ? ' (in progress)' : ''}{q.latest ? <b style={{ color: '#A5A7FA' }}> · latest</b> : ''}</td>
+                              <td style={{ padding: '6px 16px 6px 0', textAlign: 'right' }}>{INR_L(q.nr)}</td>
+                              <td style={{ padding: '6px 0', textAlign: 'right' }}>{cell(q.qoq, !r.yoy)}</td>
+                              {r.yoy && <td style={{ padding: '6px 0 6px 16px', textAlign: 'right' }}>{q.yoy ? cell(q.yoy, true) : <span style={{ color: '#6E7488' }}>{q.inProgress ? 'in progress' : '—'}</span>}</td>}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {r.lucky && <div>Lead-quality NR in {r.latestLabel}: <b style={{ color: '#E4E6F0' }}>{INR_L(r.lucky.nr)}</b> from {r.lucky.count} SC(s) on Tier A leads or repeat sales{r.lucky.pct != null ? ` (${r.lucky.pct}% of the quarter's NR)` : ''} — information only.</div>}
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function NewPaAlgo({ data, employees, setModal }) {
+  const [team, setTeam] = useState('Trainer');
+  const [step, setStep] = useState('c1');
+  const firedN = (rows) => (rows || []).filter((r) => r.status === 'fired' && !maternityNow(r.id)).length;
+  const tabs = [['c1', 'Condition 1 · no assignments', firedN(data.c1)], ['c2', 'Condition 2 · utilization below 15%', firedN(data.c2)], ['c3', 'Condition 3 · utilization below 25%', firedN(data.c3)], ['c4', 'Condition 4 · utilization below 60%', firedN(data.c4)]];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div style={{ display: 'flex', gap: 8 }}>
+        {['Trainer', 'Sales'].map((t) => (
+          <div key={t} onClick={() => setTeam(t)} style={{ cursor: 'pointer', border: `1px solid ${team === t ? 'rgba(99,102,241,0.45)' : 'rgba(255,255,255,0.1)'}`, background: team === t ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)', color: team === t ? '#C7C9FB' : '#A8AEC4', borderRadius: 10, padding: '8px 18px', fontSize: 13.5, fontWeight: 600 }}>{t}</div>
+        ))}
+      </div>
+      {team === 'Sales' ? <NewPaSales rows={data.sales || []} employees={employees} setModal={setModal} /> : <>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {tabs.map(([key, label, n]) => (
+          <div key={key} onClick={() => setStep(key)} style={{ cursor: 'pointer', border: `1px solid ${step === key ? 'rgba(99,102,241,0.6)' : 'rgba(255,255,255,0.1)'}`, background: step === key ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.03)', color: step === key ? '#A5A7FA' : '#A8AEC4', borderRadius: 10, padding: '9px 16px', fontSize: 13.5, fontWeight: 600, display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span>{label}</span><span className="mono" style={{ fontSize: 11, opacity: 0.8 }}>{n} to review</span>
+          </div>
+        ))}
+      </div>
+      {step === 'c1' && <NewPaCond1 rows={data.c1 || []} employees={employees} setModal={setModal} />}
+      {step === 'c2' && <NewPaUtilCond key="c2" rows={data.c2 || []} employees={employees} setModal={setModal} step={2} threshold={15} lowBand="3–6 months" highBand="45 days–3 months" windowText="in the last 180 days" />}
+      {step === 'c3' && <NewPaUtilCond key="c3" rows={data.c3 || []} employees={employees} setModal={setModal} step={3} threshold={25} lowBand="6–12 months" highBand="3–5 months" windowText="in the last 180 days" />}
+      {step === 'c4' && <NewPaUtilCond key="c4" rows={data.c4 || []} employees={employees} setModal={setModal} step={4} threshold={60} lowBand="12 months and above" highBand="5 months and above" windowText="in the last 360 days (12 months)" />}
+      </>}
+    </div>
+  );
+}
+
 function PaAlgo({ employees, filter, setFilter, setModal }) {
   const [team, setTeam] = useState('Trainer');
   const [search, setSearch] = useState('');

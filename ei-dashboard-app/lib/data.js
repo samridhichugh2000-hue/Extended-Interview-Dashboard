@@ -97,6 +97,7 @@ export const NAV = [
   { label: 'Recruitment Team', screen: 'dept', dept: 'Recruitment Team', count: '0' },
   { label: 'PA/PIP tracking', screen: 'papip', count: '0' },
   { label: 'PA Algo', screen: 'paalgo', count: '0' },
+  { label: 'New PA Algo', screen: 'newpaalgo', count: '0' },
   { label: 'Worry Index', screen: 'worryindex', count: '42' },
   { label: 'Analysis', screen: 'analysis', count: '0' },
   { label: 'Graph API Calls', screen: 'graphcalls', count: '0' },
@@ -108,6 +109,7 @@ export const TITLES = {
   dept: [null, 'Department view · status filters, revenue and feedback columns'],
   papip: ['PA/PIP tracking', 'Active PAs and PIPs, and whether each person has improved or declined since it was issued — tick All records to see every case in this section'],
   paalgo: ['PA Algo', 'Proposed PA/PIP candidacy, not issued — Trainer (salary-tier and delivery-based) or Sales (Net Revenue-based).'],
+  newpaalgo: ['New PA Algo', 'Growth-based PA algo, built one condition at a time — separate from the PA Algo above. Preview only: nothing is issued.'],
   worryindex: ['Worry Index', 'How every signal is scored, and where every NJ lands · 2026-W30'],
   analysis: ['Analysis', 'What changed after each appraisal, RnR award, PA and PIP — Sales NR and SCs, Trainer utilization and negative feedback'],
   graphcalls: ['Graph API Calls', "Sales' Teams meetings via Microsoft Graph — join timing and audio/video quality. Not yet feeding the Worry Index."],
@@ -115,7 +117,7 @@ export const TITLES = {
 };
 
 export const PATHS = (screen, dept) =>
-  ({ overview: '/', dept: '/' + dept.toLowerCase().replace(' ', ''), papip: '/papip-detection', paalgo: '/pa-algo', worryindex: '/worry-index', analysis: '/analysis', reports: '/reports' }[screen]);
+  ({ overview: '/', dept: '/' + dept.toLowerCase().replace(' ', ''), papip: '/papip-detection', paalgo: '/pa-algo', newpaalgo: '/new-pa-algo', worryindex: '/worry-index', analysis: '/analysis', reports: '/reports' }[screen]);
 
 export const NOTES_BY = {
   overview: [
@@ -132,6 +134,9 @@ export const NOTES_BY = {
     { tag: 'SUMMARY', text: 'Total cases split into PA and PIP so HR sees escalation load at a glance.' },
     { tag: 'DEPARTMENT TABS', text: 'Each tab carries its own case count and filters the table beneath it.' },
     { tag: 'BREACHES', text: 'The parameters that actually caused the case are shown on the row — no drilling required to know why.' },
+  ],
+  newpaalgo: [
+    { tag: 'STEP 1', text: 'Trainer conditions, one step at a time: (1) zero main-trainer assignments in the first 90/45 days; (2) under 15% utilization in the last 180 days; (3) under 25%; (4) under 60% (12 months); Sales: NR growth (quarter on quarter up to 2 years, year on year after).' },
   ],
   paalgo: [
     { tag: 'TRAINER', text: 'Salary tier (<1.25L, 1.25L-2L, >2L K11) and tenure band set the delivery bar — plus an independent negative-feedback escalation ladder.' },

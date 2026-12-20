@@ -5,6 +5,8 @@ import { getIsoWeek } from '../lib/weekUtils';
 import { getFailedJobRuns, getFeedRuns } from '../lib/jobStatus';
 import { loadCsmSeasonality } from '../lib/csmSeasonal';
 import { getDb } from '../lib/db';
+import { newPaAlgoCondition1Rows, newPaAlgoCondition2Rows, newPaAlgoCondition3Rows, newPaAlgoCondition4Rows, newPaAlgoSalesRows } from '../lib/newPaAlgo';
+import leadQuality from '../lib/newPaAlgoLeadQuality.json';
 import { getBatchSentAt } from '../lib/performanceSummaryStore';
 import { istToday, quarterOf, quarterKey, quarterLabel, reminderDate } from '../lib/performanceSummary';
 
@@ -62,5 +64,5 @@ export default async function Page() {
   const batchSentAt = await getBatchSentAt(quarterKey(pq)).catch((err) => { console.error('Performance summary state failed:', err.message); return null; });
   const perfSummary = { key: quarterKey(pq), label: quarterLabel(pq), today, dueFrom: reminderDate(pq), batchSentAt };
 
-  return <DashboardClient employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} mgrResponses={mgrResponses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} />;
+  return <DashboardClient employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} mgrResponses={mgrResponses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} newPaAlgo={{ c1: newPaAlgoCondition1Rows(employees), c2: newPaAlgoCondition2Rows(employees), c3: newPaAlgoCondition3Rows(employees), c4: newPaAlgoCondition4Rows(employees), sales: newPaAlgoSalesRows(employees, leadQuality) }} />;
 }
