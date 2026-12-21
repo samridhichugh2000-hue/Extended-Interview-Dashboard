@@ -27,7 +27,24 @@ function describe(r) {
   return { mat, status, stage: !mat && r.status === 'fired' ? STAGE_LABEL[r.stage || 'pa'] : '', review: !mat && r.status === 'fired', ok: !mat && r.status === 'clear', nodata: !mat && r.status === 'no-data' };
 }
 const STAGE_RANK = { 'Suggested ATL': 0, 'Suggested PIP': 1, 'Suggested PA': 2 };
-const evidenceText = (r) => { const bits = []; if (r.adjusted) bits.push(`lucky deals ${r.adjusted.latestShare}% of NR${r.adjusted.grew !== r.adjusted.rawGrew ? ' (changes the result)' : ''}`); if (r.evidence?.mail) bits.push(`mailbox idle ${r.evidence.mail.pct}% of days since ${r.evidence.mail.from}`); if (r.evidence?.ei) bits.push(`EI ${esc(r.evidence.ei.level)}`); if (r.held) bits.push('escalation held'); return bits.join(' · ') || '—'; };
+const sg = (n) => (n == null ? 'n/a' : `${n > 0 ? '+' : ''}${n}%`);
+const verdictText = (r) => { const j = r.evidence?.judgement || ''; return /^Not supported/.test(j) ? ['Activity and EI Index do NOT support the flag', '#067647'] : /^Supported/.test(j) ? ['Activity and EI Index SUPPORT the flag', '#B42318'] : /^Mixed/.test(j) ? ['Mixed: the evidence points both ways', '#B54708'] : ['No supporting data available', '#667085']; };
+// One labelled line per piece of evidence, so nothing has to be decoded.
+const evidenceText = (r) => {
+  const line = (label, body) => `<div style="margin:0 0 4px"><b style="color:#344054">${label}:</b> ${body}</div>`;
+  const lucky = r.adjusted
+    ? `lucky deals (Tier A leads and repeat sales, closed with little effort) were <b>${r.adjusted.compareShare}%</b> of NR in ${esc(r.compareLabel || 'the earlier quarter')} and <b>${r.adjusted.latestShare}%</b> in ${esc(r.latestLabel || 'the latest quarter')}. Counted at half, the NR change is <b>${sg(r.adjusted.change)}</b> (reported NR ${sg(r.change)}).${r.adjusted.grew !== r.adjusted.rawGrew ? ' <b style="color:#B54708">This changes the result.</b>' : ''}`
+    : r.lucky ? `lucky deals are ${r.lucky.share}% of recent NR (shown for information only; not used in this comparison).` : 'not available for this comparison.';
+  const m = r.evidence?.mail;
+  const mail = !r.evidence?.mailTracked ? null : m
+    ? `emailed on <b>${m.total - m.flagged} of ${m.total}</b> working days since ${esc(m.from)} (${m.flagged} days with no email, ${m.pct}%) — <b>${m.level === 'low' ? 'low activity' : m.level === 'healthy' ? 'healthy' : 'moderate'}</b>.`
+    : 'not enough data.';
+  const ei = r.evidence?.ei ? `<b>${esc(r.evidence.ei.level)}</b>${r.evidence.ei.score != null ? ` (score ${Math.round(r.evidence.ei.score * 10) / 10})` : ''}.` : 'not available yet.';
+  const [vt, vc] = verdictText(r);
+  return line('Lucky deals', lucky) + (mail ? line('Mailbox, last 30 days', mail) : '') + line('EI Index', ei)
+    + `<div style="margin-top:6px;padding-top:4px;border-top:1px solid #EAECF0;color:${vc}"><b>Verdict: ${vt}.</b></div>`
+    + (r.held ? '<div style="color:#B54708;margin-top:3px"><b>Escalation held at Suggested PA</b> because the mailbox is healthy and the EI Index is OK.</div>' : '');
+};
 const rank = (d) => (d.mat ? 9 : d.review ? (STAGE_RANK[d.stage] ?? 3) / 10 : d.ok ? 5 : 6);
 
 export function buildNewPaAlgoSalesReport(employees, leadQuality, { asOf = new Date(), test = false, stageState = new Map() } = {}) {
@@ -45,11 +62,17 @@ export function buildNewPaAlgoSalesReport(employees, leadQuality, { asOf = new D
 <h2 style="margin:0 0 4px">New PA Algo — Sales report</h2>
 <div style="color:#666;font-size:13px;margin-bottom:14px">${esc(dateTxt)}${test ? ' · <b>TEST report</b> — preview only, nothing has been issued to anyone.' : ''}</div>
 <p style="font-size:13px;color:#333">Hi,<br><br>${uniqueReview} salesperson(s) are under review across the three sections. Each section states its condition and lists the people under review with their stage (Needs Review → PA → PIP → ATL, by how many weekly checks in a row and the salary line); the attached Excel has one tab per section with <b>every</b> person (under review, OK and not enough data) and their NR period by period. People on maternity leave are not assessed. Assistant Sales Managers are not part of this report.</p>
+<div style="font-size:12.5px;color:#333;background:#FFFAEB;border-left:3px solid #F79009;padding:8px 12px;margin:10px 0">
+<b>How to read the Evidence column.</b> The growth test decides who is under review. Evidence is only supporting context, shown as separate labelled lines:<br>
+&bull; <b>Lucky deals</b> — NR from Tier A leads and repeat sales (closed with little effort) is counted at half before comparing quarters, so a good quarter built on lucky deals does not hide a drop in real effort.<br>
+&bull; <b>Mailbox</b> — working days in the last 30 on which the person sent at least one email (Sales only; data reliable from 19 Nov 2026).<br>
+&bull; <b>EI Index</b> — the Worry Index level: High concern, Watch or OK.<br>
+&bull; <b>Verdict</b> — whether the activity and EI Index support the flag or not. If the mailbox is healthy and the EI Index is OK, escalation beyond Suggested PA is held.</div>
 ${sections.map((s) => `<h3 style="margin:22px 0 4px;color:#1B2A5C">${esc(s.c.title)}</h3>
 <div style="font-size:13px;color:#333;background:#F5F6FA;border-left:3px solid #6C6FE4;padding:8px 12px;margin-bottom:8px">${esc(s.c.rule)}</div>
 <div style="font-size:12.5px;color:#555;margin-bottom:6px"><b>${s.review.length}</b> under review · ${s.ok} OK · ${s.nodata} not enough data${s.mat ? ` · ${s.mat} on maternity leave (not assessed)` : ''} · ${s.rows.length} people in this section</div>
 ${s.review.length ? `<table style="border-collapse:collapse;width:100%"><tr>${['Employee', 'Suggested stage', 'Manager', 'Tenure', `Latest ${s.c.period.toLowerCase()} NR`, 'Compared with', 'Change', `${s.c.period}s grew${s.c.key === 's2' ? ' (context)' : ''}`, 'Did not grow', 'Evidence'].map((h) => `<th style="${th}">${h}</th>`).join('')}</tr>
-${s.review.map(({ r, d }) => `<tr><td style="${td}"><b>${esc(r.name)}</b> <span style="color:#888;font-size:11px">${esc(r.id)}</span></td><td style="${td}"><b>${esc(d.stage)}</b>${r.record?.active ? `<br><s style="color:#888;font-size:11px">${esc(r.record.from)}</s> <span style="color:#888;font-size:11px">since ${esc(r.record.since)}</span>` : r.record ? `<br><span style="color:#888;font-size:11px">${esc(r.record.from)} closed, dipped again</span>` : ''}</td><td style="${td}">${esc(r.manager)}</td><td style="${td}">${tenureTxt(r.tenure)}</td><td style="${td}">${L(r.latestNr)} <span style="color:#888;font-size:11px">${esc(r.latestLabel)}</span></td><td style="${td}">${L(r.compareNr)} <span style="color:#888;font-size:11px">${esc(r.compareLabel)}</span></td><td style="${td};color:#B42318"><b>${pct(r.change)}</b></td><td style="${td}">${r.grewCount} of ${r.stepCount}</td><td style="${td};font-size:12px;color:#B42318">${esc((r.failed || []).join('; ') || '—')}</td><td style="${td};font-size:11.5px;color:#444">${evidenceText(r)}</td></tr>`).join('')}</table>` : '<div style="font-size:13px;color:#2E7D32">Nobody is under review in this section.</div>'}`).join('\n')}
+${s.review.map(({ r, d }) => `<tr><td style="${td}"><b>${esc(r.name)}</b> <span style="color:#888;font-size:11px">${esc(r.id)}</span></td><td style="${td}"><b>${esc(d.stage)}</b>${r.record?.active ? `<br><s style="color:#888;font-size:11px">${esc(r.record.from)}</s> <span style="color:#888;font-size:11px">since ${esc(r.record.since)}</span>` : r.record ? `<br><span style="color:#888;font-size:11px">${esc(r.record.from)} closed, dipped again</span>` : ''}</td><td style="${td}">${esc(r.manager)}</td><td style="${td}">${tenureTxt(r.tenure)}</td><td style="${td}">${L(r.latestNr)} <span style="color:#888;font-size:11px">${esc(r.latestLabel)}</span></td><td style="${td}">${L(r.compareNr)} <span style="color:#888;font-size:11px">${esc(r.compareLabel)}</span></td><td style="${td};color:#B42318"><b>${pct(r.change)}</b></td><td style="${td}">${r.grewCount} of ${r.stepCount}</td><td style="${td};font-size:12px;color:#B42318">${esc((r.failed || []).join('; ') || '—')}</td><td style="${td};font-size:11.5px;color:#444;min-width:300px">${evidenceText(r)}</td></tr>`).join('')}</table>` : '<div style="font-size:13px;color:#2E7D32">Nobody is under review in this section.</div>'}`).join('\n')}
 <p style="font-size:11.5px;color:#888;margin-top:22px">Source: New PA Algo tab on the EI Dashboard. NR is the Koenig NR feed (before salary and marketing cost); the NR history starts in July 2025.</p></div>`;
   return { sections, html, uniqueReview, subject: `${test ? '[TEST] ' : ''}New PA Algo — Sales report (${dateTxt})` };
 }
