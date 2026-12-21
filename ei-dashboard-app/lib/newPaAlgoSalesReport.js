@@ -2,6 +2,7 @@
 import ExcelJS from 'exceljs';
 import { newPaAlgoSalesRows } from './newPaAlgo.js';
 import { maternityNow } from './maternity.js';
+import { attachStages, STAGE_LABEL } from './newPaAlgoStages.js';
 
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const L = (n) => (n == null ? '—' : `₹${(n / 100000).toFixed(2)}L`);
@@ -23,13 +24,16 @@ export const SALES_SECTIONS = [
 function describe(r) {
   const mat = !!maternityNow(r.id);
   const status = mat ? 'On maternity leave — not assessed' : r.status === 'fired' ? 'Under review' : r.status === 'clear' ? 'OK' : 'Not enough data';
-  return { mat, status, review: !mat && r.status === 'fired', ok: !mat && r.status === 'clear', nodata: !mat && r.status === 'no-data' };
+  return { mat, status, stage: !mat && r.status === 'fired' ? STAGE_LABEL[r.stage || 'pa'] : '', review: !mat && r.status === 'fired', ok: !mat && r.status === 'clear', nodata: !mat && r.status === 'no-data' };
 }
-const rank = (d) => (d.mat ? 3 : d.review ? 0 : d.ok ? 1 : 2);
+const STAGE_RANK = { 'Suggested ATL': 0, 'Suggested PIP': 1, 'Suggested PA': 2 };
+const evidenceText = (r) => { const bits = []; if (r.adjusted) bits.push(`lucky deals ${r.adjusted.latestShare}% of NR${r.adjusted.grew !== r.adjusted.rawGrew ? ' (changes the result)' : ''}`); if (r.evidence?.mail) bits.push(`mailbox idle ${r.evidence.mail.pct}% of days since ${r.evidence.mail.from}`); if (r.evidence?.ei) bits.push(`EI ${esc(r.evidence.ei.level)}`); if (r.held) bits.push('escalation held'); return bits.join(' · ') || '—'; };
+const rank = (d) => (d.mat ? 9 : d.review ? (STAGE_RANK[d.stage] ?? 3) / 10 : d.ok ? 5 : 6);
 
-export function buildNewPaAlgoSalesReport(employees, leadQuality, { asOf = new Date(), test = false } = {}) {
+export function buildNewPaAlgoSalesReport(employees, leadQuality, { asOf = new Date(), test = false, stageState = new Map() } = {}) {
   const dateTxt = asOf.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  const all = newPaAlgoSalesRows(employees, leadQuality).filter((r) => !r.isAsm); // Assistant Sales Managers are not part of this report
+  const empById = new Map(employees.map((e) => [e.id, e]));
+  const all = attachStages(newPaAlgoSalesRows(employees, leadQuality), stageState, 'sales', empById).filter((r) => !r.isAsm); // Assistant Sales Managers are not part of this report
   const sections = SALES_SECTIONS.map((c) => {
     const rows = all.filter(c.pick).map((r) => ({ r, d: describe(r) })).sort((a, b) => rank(a.d) - rank(b.d) || (b.r.tenure ?? 0) - (a.r.tenure ?? 0) || a.r.name.localeCompare(b.r.name));
     return { c, rows, review: rows.filter((x) => x.d.review), ok: rows.filter((x) => x.d.ok).length, nodata: rows.filter((x) => x.d.nodata).length, mat: rows.filter((x) => x.d.mat).length };
@@ -40,12 +44,12 @@ export function buildNewPaAlgoSalesReport(employees, leadQuality, { asOf = new D
   const html = `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:920px">
 <h2 style="margin:0 0 4px">New PA Algo — Sales report</h2>
 <div style="color:#666;font-size:13px;margin-bottom:14px">${esc(dateTxt)}${test ? ' · <b>TEST report</b> — preview only, nothing has been issued to anyone.' : ''}</div>
-<p style="font-size:13px;color:#333">Hi,<br><br>${uniqueReview} salesperson(s) are under review across the three sections. Each section states its condition and lists the people under review; the attached Excel has one tab per section with <b>every</b> person (under review, OK and not enough data) and their NR period by period. People on maternity leave are not assessed. Assistant Sales Managers are not part of this report.</p>
+<p style="font-size:13px;color:#333">Hi,<br><br>${uniqueReview} salesperson(s) are under review across the three sections. Each section states its condition and lists the people under review with their stage (Needs Review → PA → PIP → ATL, by how many weekly checks in a row and the salary line); the attached Excel has one tab per section with <b>every</b> person (under review, OK and not enough data) and their NR period by period. People on maternity leave are not assessed. Assistant Sales Managers are not part of this report.</p>
 ${sections.map((s) => `<h3 style="margin:22px 0 4px;color:#1B2A5C">${esc(s.c.title)}</h3>
 <div style="font-size:13px;color:#333;background:#F5F6FA;border-left:3px solid #6C6FE4;padding:8px 12px;margin-bottom:8px">${esc(s.c.rule)}</div>
 <div style="font-size:12.5px;color:#555;margin-bottom:6px"><b>${s.review.length}</b> under review · ${s.ok} OK · ${s.nodata} not enough data${s.mat ? ` · ${s.mat} on maternity leave (not assessed)` : ''} · ${s.rows.length} people in this section</div>
-${s.review.length ? `<table style="border-collapse:collapse;width:100%"><tr>${['Employee', 'Manager', 'Tenure', `Latest ${s.c.period.toLowerCase()} NR`, 'Compared with', 'Change', `${s.c.period}s grew${s.c.key === 's2' ? ' (context)' : ''}`, 'Did not grow'].map((h) => `<th style="${th}">${h}</th>`).join('')}</tr>
-${s.review.map(({ r }) => `<tr><td style="${td}"><b>${esc(r.name)}</b> <span style="color:#888;font-size:11px">${esc(r.id)}</span></td><td style="${td}">${esc(r.manager)}</td><td style="${td}">${tenureTxt(r.tenure)}</td><td style="${td}">${L(r.latestNr)} <span style="color:#888;font-size:11px">${esc(r.latestLabel)}</span></td><td style="${td}">${L(r.compareNr)} <span style="color:#888;font-size:11px">${esc(r.compareLabel)}</span></td><td style="${td};color:#B42318"><b>${pct(r.change)}</b></td><td style="${td}">${r.grewCount} of ${r.stepCount}</td><td style="${td};font-size:12px;color:#B42318">${esc((r.failed || []).join('; ') || '—')}</td></tr>`).join('')}</table>` : '<div style="font-size:13px;color:#2E7D32">Nobody is under review in this section.</div>'}`).join('\n')}
+${s.review.length ? `<table style="border-collapse:collapse;width:100%"><tr>${['Employee', 'Suggested stage', 'Manager', 'Tenure', `Latest ${s.c.period.toLowerCase()} NR`, 'Compared with', 'Change', `${s.c.period}s grew${s.c.key === 's2' ? ' (context)' : ''}`, 'Did not grow', 'Evidence'].map((h) => `<th style="${th}">${h}</th>`).join('')}</tr>
+${s.review.map(({ r, d }) => `<tr><td style="${td}"><b>${esc(r.name)}</b> <span style="color:#888;font-size:11px">${esc(r.id)}</span></td><td style="${td}"><b>${esc(d.stage)}</b>${r.record?.active ? `<br><s style="color:#888;font-size:11px">${esc(r.record.from)}</s> <span style="color:#888;font-size:11px">since ${esc(r.record.since)}</span>` : r.record ? `<br><span style="color:#888;font-size:11px">${esc(r.record.from)} closed, dipped again</span>` : ''}</td><td style="${td}">${esc(r.manager)}</td><td style="${td}">${tenureTxt(r.tenure)}</td><td style="${td}">${L(r.latestNr)} <span style="color:#888;font-size:11px">${esc(r.latestLabel)}</span></td><td style="${td}">${L(r.compareNr)} <span style="color:#888;font-size:11px">${esc(r.compareLabel)}</span></td><td style="${td};color:#B42318"><b>${pct(r.change)}</b></td><td style="${td}">${r.grewCount} of ${r.stepCount}</td><td style="${td};font-size:12px;color:#B42318">${esc((r.failed || []).join('; ') || '—')}</td><td style="${td};font-size:11.5px;color:#444">${evidenceText(r)}</td></tr>`).join('')}</table>` : '<div style="font-size:13px;color:#2E7D32">Nobody is under review in this section.</div>'}`).join('\n')}
 <p style="font-size:11.5px;color:#888;margin-top:22px">Source: New PA Algo tab on the EI Dashboard. NR is the Koenig NR feed (before salary and marketing cost); the NR history starts in July 2025.</p></div>`;
   return { sections, html, uniqueReview, subject: `${test ? '[TEST] ' : ''}New PA Algo — Sales report (${dateTxt})` };
 }
@@ -61,17 +65,17 @@ export async function buildNewPaAlgoSalesWorkbook(report) {
     const periods = []; // union of period labels, oldest first
     for (const { r } of s.rows) for (const q of r.quarters || []) if (!q.noData && !periods.some((p) => p.idx === q.idx)) periods.push({ idx: q.idx, label: q.quarter + (q.inProgress ? ' (in progress)' : '') });
     periods.sort((a, b) => a.idx - b.idx);
-    const fixed = ['Employee', 'Employee ID', 'Manager', 'Designation', 'Joined', 'Tenure (days)', 'Tenure', 'Compared as', `Latest ${s.c.period.toLowerCase()} NR`, 'Compared with', 'Change', `${s.c.period}s grew`, 'Did not grow', 'Status'];
+    const fixed = ['Employee', 'Employee ID', 'Manager', 'Designation', 'Joined', 'Tenure (days)', 'Tenure', 'Compared as', `Latest ${s.c.period.toLowerCase()} NR`, 'Compared with', 'Change', `${s.c.period}s grew`, 'Did not grow', 'Status', 'Suggested stage', 'Existing PA/PIP (RMS)', 'Lucky share of latest NR', 'NR change after lucky adjustment', 'Mailbox: days with no email (last 30)', 'EI Index', 'Judgement'];
     const head = ws.addRow([...fixed, ...periods.map((p) => `NR ${p.label}`)]);
     head.font = { bold: true }; head.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF0F6' } }; });
     for (const { r, d } of s.rows) {
       const nrBy = new Map((r.quarters || []).filter((q) => !q.noData).map((q) => [q.idx, q.nr]));
-      const row = ws.addRow([r.name, r.id, r.manager, r.designation, r.doj, r.tenure ?? '', tenureTxt(r.tenure), r.rule, r.latestNr ?? '', r.compareNr ?? '', r.change == null ? 'n/a' : `${r.change}%`, r.stepCount ? `${r.grewCount} of ${r.stepCount}` : '', (r.failed || []).join('; '), d.status, ...periods.map((p) => nrBy.get(p.idx) ?? '')]);
+      const row = ws.addRow([r.name, r.id, r.manager, r.designation, r.doj, r.tenure ?? '', tenureTxt(r.tenure), r.rule, r.latestNr ?? '', r.compareNr ?? '', r.change == null ? 'n/a' : `${r.change}%`, r.stepCount ? `${r.grewCount} of ${r.stepCount}` : '', (r.failed || []).join('; '), d.status, d.stage, r.record ? `${r.record.from} since ${r.record.since} (${r.record.active ? 'active' : 'closed'})` : '', r.adjusted ? `${r.adjusted.latestShare}%` : r.lucky ? `${r.lucky.share}%` : '', r.adjusted ? (r.adjusted.change == null ? 'n/a' : `${r.adjusted.change}%`) : '', r.evidence?.mail ? `${r.evidence.mail.flagged} of ${r.evidence.mail.total} (${r.evidence.mail.pct}%)` : '', r.evidence?.ei ? r.evidence.ei.level : '', r.evidence?.judgement || '', ...periods.map((p) => nrBy.get(p.idx) ?? '')]);
       const fill = d.review ? 'FFFDE7E7' : d.mat ? 'FFFBE4F1' : d.ok ? 'FFE8F6EC' : 'FFFFF4DC';
       row.getCell(14).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } }; row.getCell(14).font = { bold: true };
-      [9, 10, ...periods.map((_, i) => 15 + i)].forEach((c) => { row.getCell(c).numFmt = '#,##0'; });
+      [9, 10, ...periods.map((_, i) => 22 + i)].forEach((c) => { row.getCell(c).numFmt = '#,##0'; });
     }
-    ws.columns = [...[26, 12, 20, 26, 13, 13, 12, 18, 16, 16, 10, 12, 30, 32], ...periods.map(() => 16)].map((width) => ({ width }));
+    ws.columns = [...[26, 12, 20, 26, 13, 13, 12, 18, 16, 16, 10, 12, 30, 32, 16, 30, 14, 18, 24, 14, 30], ...periods.map(() => 16)].map((width) => ({ width }));
     ws.views = [{ state: 'frozen', ySplit: 5 }];
     ws.autoFilter = { from: { row: 5, column: 1 }, to: { row: 5 + s.rows.length, column: fixed.length + periods.length } };
   }

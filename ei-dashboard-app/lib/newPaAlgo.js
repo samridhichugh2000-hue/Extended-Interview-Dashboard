@@ -131,6 +131,41 @@ const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 
 function parseJoin(doj) { const d = doj ? new Date(doj) : null; return d && !isNaN(d) ? d : null; }
 
+// ---- "Lucky" deals (HR, 2026-12-21) ----
+// Good Leads file: an SC on a Tier A lead, or a repeat sale, was closed with little effort and is unlikely to repeat. The person's NR is split into
+// lucky NR and the rest; for the quarter-on-quarter test lucky NR is credited at LUCKY_CREDIT (50%) — it is real revenue, but not a sign of lasting performance.
+// The file covers 2026-06-01 .. 2026-11-30, so the adjusted comparison is only made when BOTH quarters have at least one covered month; a quarter that is only
+// part covered (e.g. Q4 with Oct-Nov covered, Dec still running) uses the lucky share of its covered months for the whole quarter.
+export const LUCKY_CREDIT = 0.5;
+function luckyMonths(name, leadQuality) {
+  const out = new Map();
+  if (!leadQuality?.scs || !name) return out;
+  const nm = String(name).trim().toLowerCase();
+  for (const x of leadQuality.scs) {
+    if (x.by.toLowerCase() !== nm) continue;
+    if (!(x.type === 'Repeat' || (x.type === 'New' && x.tier === 'A'))) continue;
+    const d = new Date(x.date + 'T00:00:00Z'); const key = `${MON3[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+    const cur = out.get(key) || { nr: 0, count: 0 }; cur.nr += x.nr; cur.count++; out.set(key, cur);
+  }
+  return out;
+}
+function monthCovered(key, leadQuality) {
+  const [m, y] = key.split('-'); const mi = MON3.indexOf(m);
+  const first = new Date(Date.UTC(+y, mi, 1)), last = new Date(Date.UTC(+y, mi + 1, 0));
+  return !!leadQuality && first >= new Date(leadQuality.from) && last <= new Date(leadQuality.through);
+}
+// -> { nr, covered: n months, luckyNr, share (0..1), adjNr } or null when no month of the quarter is covered / has NR
+function quarterLucky(qi, nrMap, lucky, leadQuality) {
+  const months = qMonths(qi).filter((k) => nrMap.has(k));
+  const cov = months.filter((k) => monthCovered(k, leadQuality));
+  const covNr = cov.reduce((t, k) => t + (nrMap.get(k) || 0), 0);
+  if (!cov.length || covNr <= 0) return null;
+  const luckyNr = cov.reduce((t, k) => t + (lucky.get(k)?.nr || 0), 0);
+  const share = Math.min(1, luckyNr / covNr);
+  const total = months.reduce((t, k) => t + (nrMap.get(k) || 0), 0);
+  return { nr: Math.round(total), covered: cov.length, of: months.length, luckyNr: Math.round(luckyNr), share, adjNr: Math.round(total * (1 - LUCKY_CREDIT * share)) };
+}
+
 export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5.5 * 3600000)) {
   const nr = new Map((e.nrMonthlyDetails || []).map((m) => [m.month, m.nr ?? 0]));
   const have = (qi) => qMonths(qi).every((k) => nr.has(k));
@@ -186,7 +221,11 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
   }
   const grewCount = steps.filter((x) => x.grew).length;
   // Tenure up to 2 years (HR, 2026-12-21): judged on the LATEST completed quarter vs the one before it — higher = growth. Earlier steps are shown for context only.
-  const grew = yoy ? grewCount === steps.length : a > b;
+  const lk = luckyMonths(e.name, leadQuality);
+  const qa = quarterLucky(latest, nr, lk, leadQuality), qb = quarterLucky(cmp, nr, lk, leadQuality);
+  const adjusted = !yoy && qa && qb ? { latestNr: qa.adjNr, compareNr: qb.adjNr, change: pct(qa.adjNr, qb.adjNr), grew: qa.adjNr > qb.adjNr, rawGrew: a > b, latestShare: Math.round(qa.share * 100), compareShare: Math.round(qb.share * 100), latestLucky: qa.luckyNr, compareLucky: qb.luckyNr, latestCovered: `${qa.covered} of ${qa.of} months`, credit: LUCKY_CREDIT } : null;
+  const luckyInfo = qa ? { share: Math.round(qa.share * 100), nr: qa.luckyNr, covered: `${qa.covered} of ${qa.of} months`, label: QNAME(latest) } : null;
+  const grew = yoy ? grewCount === steps.length : adjusted ? adjusted.grew : a > b;
   // Best-quarter flag: the latest quarter is below 50% of the person's best full quarter since joining.
   let best = null;
   for (const q of quarters) if (!q.noData && !q.partial && !q.inProgress && (!best || q.nr > best.nr)) best = q;
@@ -194,18 +233,7 @@ export function computeSalesGrowth(e, leadQuality, now = new Date(Date.now() + 5
   let streak = 0; for (let i = steps.length - 1; i >= 0 && steps[i].grew; i--) streak++;
   const failed = steps.filter((x) => !x.grew).map((x) => `${x.to} vs ${x.from}`);
   const prior = null;
-  // lead-quality information (latest quarter, only where the file covers it)
-  let lucky = null;
-  if (leadQuality?.scs && e.name) {
-    const m = qMonths(latest); const first = new Date(Date.UTC(Math.floor(latest / 4), (latest % 4) * 3, 1)); const last = new Date(Date.UTC(Math.floor(latest / 4), (latest % 4) * 3 + 3, 0));
-    if (first >= new Date(leadQuality.from) && last <= new Date(leadQuality.through)) {
-      const nm = String(e.name).trim().toLowerCase();
-      const hit = leadQuality.scs.filter((x) => x.by.toLowerCase() === nm && x.date >= first.toISOString().slice(0, 10) && x.date <= last.toISOString().slice(0, 10) && (x.type === 'Repeat' || (x.type === 'New' && x.tier === 'A')));
-      const tot = hit.reduce((t, x) => t + x.nr, 0);
-      lucky = { nr: Math.round(tot), count: hit.length, pct: a > 0 ? Math.round((tot / a) * 100) : null };
-    }
-  }
-  return { ...base, status: grew ? 'clear' : 'fired', latestNr: Math.round(a), compareNr: Math.round(b), change, steps, grewCount, stepCount: steps.length, streak, failed, lucky, best: bestInfo };
+  return { ...base, status: grew ? 'clear' : 'fired', latestNr: Math.round(a), compareNr: Math.round(b), change, steps, grewCount, stepCount: steps.length, streak, failed, lucky: luckyInfo, adjusted, best: bestInfo };
 }
 
 // Tenure up to 6 months: month on month. Every completed calendar month since joining (full months only, as far back as NR history goes) must be

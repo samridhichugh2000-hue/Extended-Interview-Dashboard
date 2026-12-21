@@ -12,7 +12,7 @@ import { JOB_LABELS } from '../lib/jobLabels';
 import { F2F_EVENTS } from '../lib/f2fAttendees';
 import { RNR_WINNERS } from '../lib/rnrWinners';
 import { PAST_ML } from '../lib/pastMl';
-import { maternityNow } from '../lib/maternity';
+import { maternityNow, addMaternityLeaves } from '../lib/maternity';
 import { TRAINER_SALARY_TIERS, SALES_REGIONS, TARGET_QUARTERS, quarterMonthKeys, formatTenure } from '../lib/paAlgo';
 import { quarterTargetFor } from '../lib/quarterTarget';
 import { computePaPipProgress } from '../lib/paPipProgress';
@@ -640,7 +640,8 @@ function MissingFilterChips({ defs, active, onToggle }) {
   );
 }
 
-export default function DashboardClient({ employees, responses, mgrResponses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary, newPaAlgo }) {
+export default function DashboardClient({ maternityLeaves, employees, responses, mgrResponses, week, newJoiners, deptCounts, failedJobs, graphMeetings, feedRuns, csmSeasonality, perfSummary, newPaAlgo }) {
+  addMaternityLeaves(maternityLeaves); // leaves recorded after the static snapshot (idempotent)
   const [screen, setScreen] = useState('overview');
   const [papipTab, setPapipTab] = useState('cases');
   const [dept, setDept] = useState('Sales');
@@ -3343,6 +3344,56 @@ const PA_ALGO_MISSING_STATUSES = ['no-data', 'no-salary-data', 'no-country-data'
 // nothing to evaluate yet, not a data gap — kept out of Missing data.
 const isPaAlgoMissing = (algo) => PA_ALGO_MISSING_STATUSES.includes(algo.status) && !/^No PA Algo criteria/.test(algo.rule || '');
 // ---------- NEW PA ALGO (Trainer conditions, added one step at a time) — separate from PaAlgo below ----------
+// PA -> PIP -> ATL ladder (lib/newPaAlgoStages.js). "Needs Review" is the TOTAL of people who should be at a stage; each gets a SUGGESTED stage.
+// Existing PA / PIP records (RMS feed) push the suggestion up one step, and the old label is shown struck through.
+const STAGE_PILL = {
+  pa: { label: 'Suggested PA', bg: 'rgba(232,121,249,0.14)', color: '#E879F9', border: 'rgba(232,121,249,0.45)' },
+  pip: { label: 'Suggested PIP', bg: 'rgba(167,139,250,0.16)', color: '#A78BFA', border: 'rgba(167,139,250,0.5)' },
+  atl: { label: 'Suggested ATL', bg: 'rgba(248,250,252,0.10)', color: '#F8FAFC', border: 'rgba(248,250,252,0.55)' },
+};
+const STEP_BACK_PILL = { label: 'Improving · suggest PIP → PA', bg: 'rgba(20,184,166,0.12)', color: '#5EEAD4', border: 'rgba(20,184,166,0.4)' };
+const stagePill = (r) => (r.status === 'fired' ? STAGE_PILL[r.stage || 'pa'] : r.stepBack ? STEP_BACK_PILL : null);
+function StruckRecord({ r }) {
+  if (!r.record?.active) return null;
+  return <s title={`Already on ${r.record.from} since ${r.record.since} (RMS) and still under review`} style={{ marginLeft: 6, fontSize: 10.5, color: '#8A90A8', textDecorationThickness: '1.5px' }}>{r.record.from}</s>;
+}
+function StageStrip({ rows }) {
+  const fired = rows.filter((r) => r.status === 'fired');
+  if (!fired.length) return null;
+  const n = (k) => fired.filter((r) => (r.stage || 'pa') === k).length;
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#8A90A8' }}>
+      <span>Needs review: <b style={{ color: '#E4E6F0' }}>{fired.length}</b> =</span>
+      {['pa', 'pip', 'atl'].map((k, i) => (
+        <span key={k} style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+          {i > 0 && <span>+</span>}
+          <span style={{ border: `1px solid ${STAGE_PILL[k].border}`, background: STAGE_PILL[k].bg, color: STAGE_PILL[k].color, borderRadius: 999, padding: '3px 10px', fontWeight: 600 }}>{STAGE_PILL[k].label} · {n(k)}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+function StageLine({ r }) {
+  if (r.stepBack) return <div style={{ color: '#5EEAD4', marginBottom: 6 }}>Performance is now on track while an active PIP is open — suggest stepping back from PIP to PA first, and moving back to PIP urgently if it declines again.</div>;
+  if (r.status !== 'fired') return null;
+  const pill = STAGE_PILL[r.stage || 'pa'];
+  const nx = r.nextStep;
+  return (
+    <div style={{ color: '#A8AEC4', marginBottom: 6 }}>
+      <b style={{ color: pill.color }}>{pill.label}</b>
+      {r.record?.active ? <span> — already on <s>{r.record.from}</s> since {r.record.since} (RMS) and the data still does not meet the bar, so the next step is suggested</span> : r.record ? <span> — a {r.record.from} issued {r.record.since} was closed, and performance has dipped again, so it goes straight back to {r.record.from}</span> : null}
+      {r.checks ? <span> · under review on {r.checks} weekly check{r.checks === 1 ? '' : 's'} in a row{r.flaggedSince ? ` (since ${r.flaggedSince})` : ''}</span> : <span> · first weekly check not recorded yet</span>}
+      <span> · {r.pace === 'fast' ? 'salary 1.25 lakh or more: faster pace' : 'salary under 1.25 lakh: standard pace'}</span>
+      {r.evidence && (
+        <div style={{ marginTop: 4 }}>
+          Evidence: {!r.evidence.mailTracked ? null : r.evidence.mail ? <span>mailbox — emailed on <b style={{ color: r.evidence.mail.level === 'low' ? '#F87171' : r.evidence.mail.level === 'healthy' ? '#5EEAD4' : '#E4E6F0' }}>{r.evidence.mail.total - r.evidence.mail.flagged} of {r.evidence.mail.total} working days</b> ({r.evidence.mail.flagged} idle, {r.evidence.mail.pct}%; since {r.evidence.mail.from}) — {r.evidence.mail.level === 'low' ? 'low activity' : r.evidence.mail.level === 'healthy' ? 'healthy' : 'moderate'}</span> : <span>mailbox — n/a</span>}{r.evidence.mailTracked ? ' · ' : ''}{r.evidence.ei ? <span>EI Index <b style={{ color: r.evidence.ei.level === 'High concern' ? '#F87171' : r.evidence.ei.level === 'OK' ? '#5EEAD4' : '#F59E0B' }}>{r.evidence.ei.level}</b>{r.evidence.ei.score != null ? ` (${Math.round(r.evidence.ei.score * 10) / 10})` : ''}</span> : <span>EI Index — not refreshed yet</span>} · <b style={{ color: '#E4E6F0' }}>{r.evidence.judgement}</b>
+          {r.held ? <b style={{ color: '#F59E0B' }}> · escalation held at Suggested PA: mailbox is healthy and the EI Index is OK</b> : ''}
+        </div>
+      )}
+      {nx && !(r.record && ['pip', 'atl'].indexOf(r.stage) >= ['pip', 'atl'].indexOf(nx.stage)) ? <span> · next: <b style={{ color: '#E4E6F0' }}>{nx.label}</b> after {nx.inChecks} more weekly check{nx.inChecks === 1 ? '' : 's'} if still under review</span> : r.stage === 'atl' ? <span> · final stage</span> : null}
+    </div>
+  );
+}
 const NEW_PA_STATUS = {
   fired: PA_ALGO_STATUS_STYLE.fired, clear: PA_ALGO_STATUS_STYLE.clear,
   'no-data': PA_ALGO_STATUS_STYLE['no-data'], 'no-salary-data': PA_ALGO_STATUS_STYLE['no-salary-data'],
@@ -3416,6 +3467,7 @@ function NewPaCond1({ rows: allRows, employees, setModal }) {
           </div>
         ))}
       </div>
+      <StageStrip rows={rows} />
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
       </div>
@@ -3425,7 +3477,7 @@ function NewPaCond1({ rows: allRows, employees, setModal }) {
         </div>
         {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No trainers in their window match.</div>}
         {shown.map((r) => {
-          const st = maternityNow(r.id) ? MAT_PILL : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const st = maternityNow(r.id) ? MAT_PILL : (stagePill(r) || NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
           const emp = employees.find((x) => x.id === r.id);
           const open = openId === r.id;
           return (
@@ -3437,11 +3489,12 @@ function NewPaCond1({ rows: allRows, employees, setModal }) {
                 <span style={{ color: '#A8AEC4' }}>{r.salaryLabel || 'No salary on file'}{r.salaryNote && <div style={{ fontSize: 10.5, color: '#6E7488', marginTop: 2 }}>{r.salaryNote}</div>}</span>
                 <span style={{ color: '#A8AEC4' }}>{r.window ? <>Day <b style={{ color: '#E4E6F0' }}>{r.tenure}</b> of {r.window}<span style={{ color: '#6E7488' }}> · {r.daysLeft} left</span></> : `Day ${r.tenure}`}</span>
                 <span style={{ color: '#A8AEC4' }}>{r.total == null ? '—' : <><b style={{ color: r.clean ? '#5EEAD4' : '#F87171' }}>{r.clean}</b> counted{r.excluded ? <span style={{ color: '#F59E0B' }}> · {r.excluded} excluded (-ve feedback)</span> : ''}<span style={{ color: '#6E7488' }}> · {r.total} total</span></>}</span>
-                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}{r.status === 'fired' && <StruckRecord r={r} />}</span>
                 <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
               </div>
               {open && (
                 <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4' }}>
+                  <StageLine r={r} />
                   {r.assignments?.length ? (
                     <table style={{ borderCollapse: 'collapse', minWidth: 520 }}>
                       <thead><tr>{['Assignment', 'Course', 'Start date', 'Counted?'].map((h) => <th key={h} style={{ textAlign: 'left', padding: '4px 14px 4px 0', fontWeight: 500, color: '#6E7488' }}>{h}</th>)}</tr></thead>
@@ -3498,6 +3551,7 @@ function NewPaUtilCond({ rows: allRows, employees, setModal, step, threshold, lo
           </div>
         ))}
       </div>
+      <StageStrip rows={rows} />
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
       </div>
@@ -3507,7 +3561,7 @@ function NewPaUtilCond({ rows: allRows, employees, setModal, step, threshold, lo
         </div>
         {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No trainers in these tenure bands match.</div>}
         {shown.map((r) => {
-          const st = maternityNow(r.id) ? MAT_PILL : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const st = maternityNow(r.id) ? MAT_PILL : (stagePill(r) || NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
           const emp = employees.find((x) => x.id === r.id);
           const open = openId === r.id;
           return (
@@ -3519,11 +3573,12 @@ function NewPaUtilCond({ rows: allRows, employees, setModal, step, threshold, lo
                 <span style={{ color: '#A8AEC4' }}>{r.salaryLabel || 'No salary on file'}{r.salaryNote && <div style={{ fontSize: 10.5, color: '#6E7488', marginTop: 2 }}>{r.salaryNote}</div>}</span>
                 <span style={{ color: '#A8AEC4' }}>{r.bandLabel || '—'}<span style={{ color: '#6E7488' }}> · day {r.tenure}</span></span>
                 <span style={{ color: '#A8AEC4' }}>{r.avg == null ? '—' : <><b style={{ color: r.avg < threshold ? '#F87171' : '#5EEAD4' }}>{r.avg}%</b> avg<span style={{ color: '#6E7488' }}> · {r.monthsUsed} month{r.monthsUsed === 1 ? '' : 's'} of data</span></>}</span>
-                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}{r.status === 'fired' && <StruckRecord r={r} />}</span>
                 <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
               </div>
               {open && (
                 <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4' }}>
+                  <StageLine r={r} />
                   {r.months?.length ? (
                     <table style={{ borderCollapse: 'collapse', minWidth: 460 }}>
                       <thead><tr>{['Month', 'SC util', 'Non-SC util (capped)', 'Utilization'].map((h) => <th key={h} style={{ textAlign: 'left', padding: '4px 14px 4px 0', fontWeight: 500, color: '#6E7488' }}>{h}</th>)}</tr></thead>
@@ -3653,6 +3708,7 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
           </div>
         ))}
       </div>
+      <StageStrip rows={rows} />
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <input value={search} onChange={(ev) => setSearch(ev.target.value)} placeholder="Search by name or employee ID…" style={{ flex: 1, minWidth: 220, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.03)', borderRadius: 10, padding: '10px 14px', fontSize: 13, color: '#E4E6F0', outline: 'none' }} />
       </div>
@@ -3662,7 +3718,7 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
         </div>
         {shown.length === 0 && <div style={{ padding: 24, fontSize: 13, color: '#6E7488' }}>No salespeople match.</div>}
         {shown.map((r) => {
-          const st = maternityNow(r.id) ? MAT_PILL : r.status === 'no-data' ? { ...PA_ALGO_STATUS_STYLE['no-data'], label: 'Not enough data' } : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
+          const st = maternityNow(r.id) ? MAT_PILL : stagePill(r) ? stagePill(r) : r.status === 'no-data' ? { ...PA_ALGO_STATUS_STYLE['no-data'], label: 'Not enough data' } : (NEW_PA_STATUS[r.status] || NEW_PA_STATUS['no-data']);
           const emp = employees.find((x) => x.id === r.id);
           const open = openId === r.id;
           return (
@@ -3674,16 +3730,17 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
                 <span style={{ color: '#A8AEC4' }}>{r.rule}</span>
                 <span style={{ color: '#A8AEC4' }}>{r.latestNr == null ? '—' : <><b style={{ color: '#E4E6F0' }}>{INR_L(r.latestNr)}</b><span style={{ color: '#6E7488' }}> · {r.latestLabel}</span></>}</span>
                 <span style={{ color: '#A8AEC4' }}>{r.compareNr == null ? '—' : <>{INR_L(r.compareNr)}<span style={{ color: '#6E7488' }}> · {r.compareLabel}</span></>}</span>
-                <span style={{ color: r.status === 'fired' ? '#F87171' : r.status === 'clear' ? '#5EEAD4' : '#6E7488', fontWeight: 600 }}>{r.change == null ? (r.status === 'no-data' ? '—' : 'n/a') : `${r.change > 0 ? '+' : ''}${r.change}%`}{r.stepCount > 1 && <div style={{ fontSize: 10.5, fontWeight: 400, color: r.grewCount === r.stepCount ? '#5EEAD4' : '#F59E0B', marginTop: 2 }}>{r.grewCount} of {r.stepCount} {r.monthly ? 'months' : 'quarters'} grew</div>}</span>
-                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}</span>
+                <span style={{ color: r.status === 'fired' ? '#F87171' : r.status === 'clear' ? '#5EEAD4' : '#6E7488', fontWeight: 600 }}>{r.change == null ? (r.status === 'no-data' ? '—' : 'n/a') : `${r.change > 0 ? '+' : ''}${r.change}%`}{r.adjusted && <div style={{ fontSize: 10.5, fontWeight: 400, color: '#8A90A8' }} title="Lucky-lead NR credited at 50%">adjusted {r.adjusted.change == null ? 'n/a' : `${r.adjusted.change > 0 ? '+' : ''}${r.adjusted.change}%`}</div>}{r.stepCount > 1 && <div style={{ fontSize: 10.5, fontWeight: 400, color: r.grewCount === r.stepCount ? '#5EEAD4' : '#F59E0B', marginTop: 2 }}>{r.grewCount} of {r.stepCount} {r.monthly ? 'months' : 'quarters'} grew</div>}</span>
+                <span style={{ justifySelf: 'start', fontSize: 10.5, padding: '4px 9px', borderRadius: 999, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>{st.label}{r.status === 'fired' && <StruckRecord r={r} />}</span>
                 <span onClick={(ev) => { ev.stopPropagation(); setOpenId(open ? null : r.id); }} style={{ color: '#6E7488', cursor: 'pointer', textAlign: 'center' }}>{open ? '▾' : '▸'}</span>
               </div>
               {open && (
                 <div style={{ padding: '4px 18px 16px 18px', borderBottom: '1px solid rgba(255,255,255,0.05)', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#A8AEC4', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <StageLine r={r} />
                   {r.note && <div style={{ color: '#F59E0B' }}>{r.note}</div>}
                   {r.stepCount > 0 && (r.monthly || r.yoy
                     ? <div style={{ color: '#A8AEC4' }}>{r.monthly ? 'Month-on-month test, every full month since joining' : 'Year-on-year test'} — <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.grewCount} of {r.stepCount} grew</b>{r.failed?.length ? <span style={{ color: '#F87171' }}> · did not grow: {r.failed.join(', ')}</span> : ''}</div>
-                    : <div style={{ color: '#A8AEC4' }}>Quarter-on-quarter test — latest quarter {r.latestLabel}{r.toDate ? ' (to date)' : ''} vs {r.compareLabel}: <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{r.change == null ? (r.latestNr > r.compareNr ? 'up' : 'not up') : `${r.change > 0 ? '+' : ''}${r.change}%`} · {r.status === 'fired' ? 'not growth' : 'growth'}</b><span style={{ color: '#6E7488' }}> · earlier quarters for context: {r.grewCount} of {r.stepCount} steps grew</span></div>)}
+                    : <div style={{ color: '#A8AEC4' }}>Quarter-on-quarter test — latest quarter {r.latestLabel}{r.toDate ? ' (to date)' : ''} vs {r.compareLabel}: <b style={{ color: r.status === 'fired' ? '#F87171' : '#5EEAD4' }}>{(r.adjusted ? r.adjusted.change : r.change) == null ? (r.latestNr > r.compareNr ? 'up' : 'not up') : `${(r.adjusted ? r.adjusted.change : r.change) > 0 ? '+' : ''}${r.adjusted ? r.adjusted.change : r.change}%`}{r.adjusted ? ' after lucky-deal adjustment' : ''} · {r.status === 'fired' ? 'not growth' : 'growth'}</b><span style={{ color: '#6E7488' }}> · earlier quarters for context: {r.grewCount} of {r.stepCount} steps grew</span></div>)}
                   {r.best && <div style={{ color: '#A8AEC4' }}>Best quarter: <b style={{ color: '#E4E6F0' }}>{INR_L(r.best.nr)}</b> ({r.best.quarter}) · latest quarter is <b style={{ color: r.best.flag ? '#F87171' : '#E4E6F0' }}>{r.best.ratio}%</b> of it{r.best.flag ? <span style={{ color: '#F87171', fontWeight: 700 }}> · ⚑ below 50% of best quarter</span> : ''}</div>}
                   <div style={{ display: 'flex', gap: 28, alignItems: 'flex-start', flexWrap: 'wrap' }}>
                     <div style={{ flex: '1 1 440px', minWidth: 320 }}><NrQuarterChart quarters={r.quarters} /></div>
@@ -3716,7 +3773,8 @@ function NewPaSales({ rows: allRows0, employees, setModal }) {
                       </tbody>
                     </table>
                   </div>
-                  {r.lucky && <div>Lead-quality NR in {r.latestLabel}: <b style={{ color: '#E4E6F0' }}>{INR_L(r.lucky.nr)}</b> from {r.lucky.count} SC(s) on Tier A leads or repeat sales{r.lucky.pct != null ? ` (${r.lucky.pct}% of the quarter's NR)` : ''} — information only.</div>}
+                  {r.adjusted && <div style={{ color: '#A8AEC4' }}>Lucky deals (Tier A leads and repeat sales — little effort, unlikely to repeat) are credited at 50%. Lucky share of NR: <b style={{ color: '#E4E6F0' }}>{r.adjusted.compareShare}%</b> in {r.compareLabel} → <b style={{ color: '#E4E6F0' }}>{r.adjusted.latestShare}%</b> in {r.latestLabel} ({r.adjusted.latestCovered} covered). Judged on adjusted NR <b style={{ color: '#E4E6F0' }}>{INR_L(r.adjusted.compareNr)}</b> → <b style={{ color: '#E4E6F0' }}>{INR_L(r.adjusted.latestNr)}</b> = <b style={{ color: r.adjusted.grew ? '#5EEAD4' : '#F87171' }}>{r.adjusted.change == null ? 'n/a' : `${r.adjusted.change > 0 ? '+' : ''}${r.adjusted.change}%`}</b> (reported NR {r.change == null ? 'n/a' : `${r.change > 0 ? '+' : ''}${r.change}%`}){r.adjusted.grew !== r.adjusted.rawGrew ? <b style={{ color: '#F59E0B' }}> · the lucky deals change the result</b> : ''}</div>}
+                  {!r.adjusted && r.lucky && <div style={{ color: '#6E7488' }}>Lucky-deal share of {r.lucky.label} NR: {r.lucky.share}% (₹{(r.lucky.nr / 100000).toFixed(2)}L, {r.lucky.covered} covered) — information only for this comparison.</div>}
                 </div>
               )}
             </Fragment>

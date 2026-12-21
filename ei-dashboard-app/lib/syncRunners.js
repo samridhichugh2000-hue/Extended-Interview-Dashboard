@@ -7,6 +7,7 @@ import { getDb } from './db.js';
 import { loadExcludedIds, removeEmployees, isBlueCollarDesignation } from './excludedEmployees.js';
 import { isExcludedGraphMeeting } from './meetingFilters.js';
 import { isCountableSc } from './scFilter.js';
+import newPaLeadQuality from './newPaAlgoLeadQuality.json';
 
 // Used by syncSc/syncAssignments/syncMgrFeedback — reconstructs an
 // employee's join date from tenure_days (for recycled-emp-code exclusion),
@@ -2333,6 +2334,12 @@ export const SYNC_RUNNERS = {
   },
   // Monday 12:30 PM IST (its own cron, 07:00 UTC): ONE email per manager asking for weekly feedback on their PA/PIP
   // reportees (lib/managerPipFeedback.js). Separate from weeklyreport so the employee check-ins stay at 9 AM.
+  // Monday 08:00 IST (02:30 UTC): the weekly New PA Algo check (lib/newPaAlgoStages.js) — advances the PA -> PIP -> ATL ladder. Writes only the
+  // new_pa_algo_state table; sends nothing and touches no old PA/PIP data.
+  newpaalgocheck: async () => {
+    const [{ getEmployees }, { getDb }, { runNewPaAlgoCheck }] = await Promise.all([import('./queries.js'), import('./db.js'), import('./newPaAlgoStages.js')]);
+    return runNewPaAlgoCheck({ db: getDb(), employees: await getEmployees(), leadQuality: newPaLeadQuality });
+  },
   managerpipfeedback: async () => (await import('./managerPipFeedback.js')).sendManagerPipFeedbackRequests(),
   // Friday 1 PM IST (07:30 UTC): report of the manager PA/PIP feedback received this week (lib/managerPipFeedbackReport.js).
   managerpipfeedbackreport: async () => (await import('./managerPipFeedbackReport.js')).sendManagerPipFeedbackReport(),

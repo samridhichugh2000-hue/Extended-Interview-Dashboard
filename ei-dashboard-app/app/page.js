@@ -5,8 +5,10 @@ import { getIsoWeek } from '../lib/weekUtils';
 import { getFailedJobRuns, getFeedRuns } from '../lib/jobStatus';
 import { loadCsmSeasonality } from '../lib/csmSeasonal';
 import { getDb } from '../lib/db';
+import { loadMaternityFromDb } from '../lib/maternity';
 import { newPaAlgoCondition1Rows, newPaAlgoCondition2Rows, newPaAlgoCondition3Rows, newPaAlgoCondition4Rows, newPaAlgoSalesRows } from '../lib/newPaAlgo';
 import leadQuality from '../lib/newPaAlgoLeadQuality.json';
+import { attachStages, loadStageState } from '../lib/newPaAlgoStages';
 import { getBatchSentAt } from '../lib/performanceSummaryStore';
 import { istToday, quarterOf, quarterKey, quarterLabel, reminderDate } from '../lib/performanceSummary';
 
@@ -23,7 +25,7 @@ function sixMonthsAgo() {
 export default async function Page() {
   const { from, to } = sixMonthsAgo();
   const week = getIsoWeek(new Date());
-  const [employees, responses, mgrResponses, rawNewJoiners, failedJobs, graphMeetings, feedRuns] = await Promise.all([
+  const [employees, responses, mgrResponses, rawNewJoiners, failedJobs, feedRuns] = await Promise.all([
     getEmployees(),
     getWeeklyResponses(week),
     getManagerPipResponses(week),
@@ -34,9 +36,10 @@ export default async function Page() {
       return null;
     }),
     getFailedJobRuns(),
-    getGraphMeetings(),
     getFeedRuns(),
   ]);
+  // Fetched after the others: Turso caps the memory of in-flight responses, and this one is large.
+  const graphMeetings = await getGraphMeetings().catch((err) => { console.error('Graph meetings failed:', err.message); return []; });
 
   // Last year's CSM month-by-month pattern, for the seasonal-adjusted NR view; a failure just hides that view's adjustment.
   const csmSeasonality = await loadCsmSeasonality(getDb(), employees).catch((err) => { console.error('CSM seasonality failed:', err.message); return {}; });
@@ -64,5 +67,11 @@ export default async function Page() {
   const batchSentAt = await getBatchSentAt(quarterKey(pq)).catch((err) => { console.error('Performance summary state failed:', err.message); return null; });
   const perfSummary = { key: quarterKey(pq), label: quarterLabel(pq), today, dueFrom: reminderDate(pq), batchSentAt };
 
-  return <DashboardClient employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} mgrResponses={mgrResponses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} newPaAlgo={{ c1: newPaAlgoCondition1Rows(employees), c2: newPaAlgoCondition2Rows(employees), c3: newPaAlgoCondition3Rows(employees), c4: newPaAlgoCondition4Rows(employees), sales: newPaAlgoSalesRows(employees, leadQuality) }} />;
+  // New PA Algo ladder (PA -> PIP -> ATL): read-only here; the weekly check (lib/newPaAlgoStages.js) writes the state.
+  await loadMaternityFromDb(getDb());
+  const maternityLeaves = (await getDb().execute('SELECT employee_id, start_date, end_date FROM maternity_leaves').catch(() => ({ rows: [] }))).rows.map((r) => ({ employee_id: r.employee_id, start_date: r.start_date, end_date: r.end_date }));
+  const stageState = await loadStageState(getDb()).catch((err) => { console.error('New PA Algo stage state failed:', err.message); return new Map(); });
+  const empById = new Map(employees.map((e) => [e.id, e]));
+
+  return <DashboardClient maternityLeaves={maternityLeaves} employees={attachExternalMeetingDates(slimEmployeesForClient(employees), graphMeetings)} responses={responses} mgrResponses={mgrResponses} week={week} newJoiners={newJoiners} deptCounts={deptCounts} failedJobs={failedJobs} graphMeetings={graphMeetings} feedRuns={feedRuns} csmSeasonality={csmSeasonality} perfSummary={perfSummary} newPaAlgo={{ c1: attachStages(newPaAlgoCondition1Rows(employees), stageState, 'trainer', empById), c2: attachStages(newPaAlgoCondition2Rows(employees), stageState, 'trainer', empById), c3: attachStages(newPaAlgoCondition3Rows(employees), stageState, 'trainer', empById), c4: attachStages(newPaAlgoCondition4Rows(employees), stageState, 'trainer', empById), sales: attachStages(newPaAlgoSalesRows(employees, leadQuality), stageState, 'sales', empById) }} />;
 }

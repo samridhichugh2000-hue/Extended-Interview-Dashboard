@@ -9,6 +9,17 @@ const LEAVES = new Map();
 for (const c of PAST_ML.cases) LEAVES.set(c.id, { from: c.mlFrom, to: c.mlTo, approval: c.approval });
 for (const c of ON_MATERNITY.cases) LEAVES.set(c.id, { from: c.from, to: c.to, approval: c.approval });
 
+// Leaves recorded after the snapshot was generated (the live maternity_leaves table, written by the leave sync).
+export function addMaternityLeaves(rows) {
+  for (const r of rows || []) {
+    const id = r.employee_id ?? r.id;
+    if (id && !LEAVES.has(id)) LEAVES.set(id, { from: r.start_date ?? r.from, to: r.end_date ?? r.to, approval: 'Approved' });
+  }
+}
+export async function loadMaternityFromDb(db) {
+  try { addMaternityLeaves((await db.execute('SELECT employee_id, start_date, end_date FROM maternity_leaves')).rows); } catch { /* table may not exist yet */ }
+}
+
 // { from, to, approval } when the employee's maternity leave covers today (IST), else null.
 export function maternityNow(id) {
   const l = LEAVES.get(id);

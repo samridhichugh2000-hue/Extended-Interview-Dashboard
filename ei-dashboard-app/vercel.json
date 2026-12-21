@@ -54,6 +54,10 @@
     {
       "path": "/api/sync/predictionreports",
       "schedule": "0 8 * * 3"
+    },
+    {
+      "path": "/api/sync/newpaalgocheck",
+      "schedule": "30 2 * * 1"
     }
   ]
 }
