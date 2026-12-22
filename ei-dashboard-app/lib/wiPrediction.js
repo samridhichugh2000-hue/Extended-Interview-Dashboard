@@ -44,7 +44,7 @@ export async function predictionForEmail(email, { now = new Date() } = {}) {
       predictedWorryIndex: sc.wi,
       level: p.level,
       worryIndexThirtyDaysAgo: p.sc30.noScore ? null : p.sc30.wi,
-      dashboardWorryIndex: e.score ?? null,
+      dashboardWorryIndex: (e.oldScore ?? e.score) ?? null,
       parameters,
       notes: [
         'predictedWorryIndex = the suggested score today, read forward 30 days (the prediction reports use it the same way).',

@@ -6,6 +6,8 @@
 // "Suggested" Worry Index = the dashboard's signals re-weighted by the 27 Oct back-test (rules written out in the report text).
 import ExcelJS from 'exceljs';
 import { getEmployees } from './queries.js';
+import { getDb } from './db.js';
+import { savePredictions } from './wiPredictionStore.js';
 import { computeSignalReport, SIGNAL_DEFS, lowActivityDays } from './data.js';
 import { PAST_ML } from './pastMl.js';
 import { displayDateToIso } from './analysis.js';
@@ -893,7 +895,7 @@ function wideLayout(team, data, now) {
     const byKey = new Map(items.map((i) => [i.key, i.text]));
     const lvl = noScore ? p.level : p.level;
     const values = [e.name, e.id, e.manager || '—', team === 'Trainer' ? (TIER[p.algo.tier] || p.algo.tier || '') : (p.algo.region || '').replace(/^./, (c) => c.toUpperCase()),
-      `${tenureText(e, now)} (${p.algo.band})`, lvl, noScore ? '' : p.sc.wi, forecastLabel(p), e.score == null ? '' : r1(e.score), isFired || firedIds.has(e.id) ? 'Yes' : 'No', ...paPipCols(e), overseasCountry(e),
+      `${tenureText(e, now)} (${p.algo.band})`, lvl, noScore ? '' : p.sc.wi, forecastLabel(p), (e.oldScore ?? e.score) == null ? '' : r1(e.oldScore ?? e.score), isFired || firedIds.has(e.id) ? 'Yes' : 'No', ...paPipCols(e), overseasCountry(e),
       ...infoVals(e, p), ...ruleKeys.map((k) => byKey.get(k) ?? ''), ...dataCols.map((d) => d[1](x) ?? ''), ...paramKeys.map(() => ''),
       ...(team === 'Sales' ? [p.peerNote || '', x.nrStatus || ''] : [])];
     const cells = [{ col: 7, numFmt: '+0.##;-0.##;0' }, ...dataCols.map((_, i) => ({ col: dataFrom + i, fill: 'DDEBF7' }))];
@@ -952,6 +954,16 @@ export async function buildSalesWorkbook(data) {
 }
 
 // ---------- assemble + send ----------
+// One row per scored person, for the dashboard's stored prediction Worry Index (lib/wiPredictionStore.js).
+export function predictionRows(data) {
+  const rows = [];
+  for (const team of ['Trainer', 'Sales']) for (const p of data[team]?.people || []) {
+    if (!p.sc || p.sc.noScore || p.sc.wi == null) continue;
+    rows.push({ id: p.e.id, team, score: p.sc.wi, level: p.level, breakdown: breakdownText(p.sc) });
+  }
+  return rows;
+}
+
 export async function buildReports({ now = new Date(), greeting, excludeIds } = {}) {
   const data = await buildReportData({ now, excludeIds });
   const [tw, sw] = await Promise.all([buildTrainerWorkbook(data), buildSalesWorkbook(data)]);
@@ -966,9 +978,10 @@ export async function buildReports({ now = new Date(), greeting, excludeIds } = 
 
 export const REPORT_TO = ['HR@koenig-solutions.com', 'EA@koenig-solutions.com'];
 
-export async function sendPredictionReports({ to = REPORT_TO, cc, prefix = '', greeting, now } = {}) {
+export async function sendPredictionReports({ to = REPORT_TO, cc, prefix = '', greeting, now, store = false } = {}) {
   const { sendMail } = await import('./graphMailer.js');
   const rep = await buildReports({ now, greeting });
+  if (store) await savePredictions(getDb(), predictionRows(rep.data), { now: now || new Date() }).catch((err) => console.error('Storing the prediction Worry Index failed:', err.message));
   for (const r of [rep.trainer, rep.sales]) await sendMail({ to, cc, subject: prefix + r.subject, html: r.html, attachments: r.attachments });
   const c = (t) => `${rep.data[t].fired.length} fired, ${rep.data[t].notOn.filter((p) => p.level === 'High concern' || p.level === 'Watch').length} High concern/Watch`;
   return { message: `Sent Trainer (${c('Trainer')}) and Sales (${c('Sales')}) prediction reports to ${[].concat(to).join(', ')}.` };
@@ -976,6 +989,7 @@ export async function sendPredictionReports({ to = REPORT_TO, cc, prefix = '', g
 
 // Wednesday cron entry point (feed "predictionreports").
 export async function sendWeeklyPredictionReports() {
-  return sendPredictionReports({});
+  const res = await sendPredictionReports({ store: true });
+  return res;
 }
 export { asOf, levelFor, LEVELS };

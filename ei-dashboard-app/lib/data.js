@@ -66,7 +66,8 @@ export function decorate(e) {
   // status keep working exactly as before.
   const showStatus = e.status === 'PA Issued' || e.status === 'PIP Issued';
   const st = showStatus ? STATUS[e.status] : { bg: 'rgba(255,255,255,0.03)', color: '#6E7488', border: 'rgba(255,255,255,0.08)' };
-  const b = band(e.score);
+  const PRED_BAND = { 'High concern': { label: 'High concern', color: C.rose }, Watch: { label: 'Watch', color: C.amber }, OK: { label: 'OK', color: C.teal } };
+  const b = (e.predLevel && PRED_BAND[e.predLevel]) || band(e.score);
   const inactive = e.active === false;
   const activeWindow = activePipWindow(e);
   return {

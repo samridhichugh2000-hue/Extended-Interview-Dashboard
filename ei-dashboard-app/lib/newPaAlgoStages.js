@@ -159,7 +159,9 @@ export async function runNewPaAlgoCheck({ db, employees, leadQuality, today = ne
   if (withEi) {
     try {
       const { buildReportData } = await import('./predictionReports.js');
+      const { predictionRows } = await import('./predictionReports.js');
       const data = await buildReportData({ employees, includeMl: true });
+      if (!dryRun) { const { savePredictions } = await import('./wiPredictionStore.js'); await savePredictions(db, predictionRows(data), { prune: true }); }
       const lvl = new Map();
       for (const [team, track] of [['Trainer', 'trainer'], ['Sales', 'sales']]) for (const p of data[team]?.people || []) lvl.set(`${track}:${p.e.id}`, { level: p.level, wi: p.sc?.wi ?? null });
       const upd = [];

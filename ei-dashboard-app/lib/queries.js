@@ -2,6 +2,7 @@ import { getDb } from './db.js';
 import { VIDEO_MIN_ATTEND_SECONDS, videoWindowStart, videoMeetingQualifies } from './videoRules.js';
 import { isExcludedGraphMeeting } from './meetingFilters.js';
 import { countableScs } from './scFilter.js';
+import { loadPredictionMap } from './wiPredictionStore.js';
 import { computeSignalReport, computeWorryScore, trendNoteFor, isScoredEmployee } from './data.js';
 import { getIsoWeek, isWeekOver } from './weekUtils.js';
 import { getManagerEmail } from './managerDirectory.js';
@@ -98,6 +99,7 @@ export async function getEmployees() {
   let weeklyMgrByEmp = new Map();
   try { weeklyMgrByEmp = await getWeeklyManagerEntries(db); } catch (err) { console.error('Weekly manager feedback read failed:', err.message); }
 
+  const predMap = await loadPredictionMap(db);
   return empRes.rows.map((e) => {
     const pip = pipByEmp.get(e.id);
     const base = {
@@ -237,6 +239,7 @@ export async function getEmployees() {
     // veteran's tenure. Everyone else gets score/signals as null — band()
     // and decorate() already render that as "Not scored" / "—" rather than
     // a broken number.
+    const pred = predMap.get(base.id) || null;
     const scored = isScoredEmployee(base);
     const signalReport = scored ? computeSignalReport(base) : [];
     const signals = signalReport.filter((s) => s.status === 'fired');
@@ -244,8 +247,15 @@ export async function getEmployees() {
       ...base,
       signals,
       signalReport,
-      score: scored ? computeWorryScore(signals) : null,
-      trendNote: scored ? trendNoteFor(signals) : 'Not scored — outside the New Joiner / active PA-PIP window.',
+      // Trainers and Sales show the prediction Worry Index (same score and level as the prediction reports), stored by the weekly
+      // check; anyone without a stored one (PT / FM / Recruitment, ATMs, ASMs, before the first refresh) keeps the old calculation.
+      oldScore: scored ? computeWorryScore(signals) : null,
+      score: pred ? pred.score : scored ? computeWorryScore(signals) : null,
+      predScore: pred ? pred.score : null,
+      predNote: pred ? `Prediction Worry Index ${pred.score > 0 ? '+' : ''}${pred.score} (${pred.level}). ${pred.breakdown}` : null,
+      predLevel: pred ? pred.level : null,
+      predAsOf: pred ? pred.computedAt : null,
+      trendNote: pred ? `Prediction Worry Index ${pred.score > 0 ? '+' : ''}${pred.score} (${pred.level}). ${pred.breakdown}` : scored ? trendNoteFor(signals) : 'Not scored — outside the New Joiner / active PA-PIP window.',
       // Proposed PA/PIP candidacy from delivery numbers (assignments/
       // utilization) vs salary tier, or (Sales) Net Revenue vs salary/an
       // absolute bar — see lib/paAlgo.js. Neither writes to pip_status.

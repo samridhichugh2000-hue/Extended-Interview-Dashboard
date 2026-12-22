@@ -1788,7 +1788,7 @@ function Overview({ employees, newJoiners, deptCounts, go, setModal }) {
   const njWindowed = njActiveEmployees.map((e) => {
     const signalReport = computeSignalReport(e, { since: overviewSince });
     const signals = signalReport.filter((x) => x.status === 'fired');
-    return { ...e, signalReport, signals, score: computeWorryScore(signals), trendNote: trendNoteFor(signals, overviewWindow.trendPhrase) };
+    return { ...e, signalReport, signals, score: e.predScore ?? computeWorryScore(signals), trendNote: e.predNote ?? trendNoteFor(signals, overviewWindow.trendPhrase) };
   });
   // Worst-first — only NJs currently running a negative Worry Index score,
   // the ones that actually need review, not just the first 5 in DB order.
@@ -1918,7 +1918,7 @@ function Dept({ employees, dept, filter, setFilter, setModal }) {
   const visiblePool = includeInactive ? pool : pool.filter((e) => e.active !== false);
   const statusFiltered = filter === 'Confirmed' ? visiblePool.filter((e) => e.status === 'Confirmed')
     : filter === 'UnderWatch' ? visiblePool.filter((e) => e.status !== 'Confirmed')
-    : filter === 'Alert' ? visiblePool.filter((e) => band(e.score).label === 'Critical')
+    : filter === 'Alert' ? visiblePool.filter((e) => (e.predLevel ? e.predLevel === 'High concern' : band(e.score).label === 'Critical'))
     : visiblePool;
   const q = search.trim().toLowerCase();
   const searched = q ? statusFiltered.filter((e) => e.name.toLowerCase().includes(q) || String(e.id).toLowerCase().includes(q)) : statusFiltered;
@@ -1931,7 +1931,7 @@ function Dept({ employees, dept, filter, setFilter, setModal }) {
     // Same Critical-band condition that puts the red "Alert" chip on a row
     // (see cells further below) — this just lets HR jump straight to that
     // subset instead of scanning for the chip.
-    { label: 'Alert', count: activeDeptEmp.filter((e) => band(e.score).label === 'Critical').length, color: '#F87171', filterVal: 'Alert' },
+    { label: 'Alert', count: activeDeptEmp.filter((e) => (e.predLevel ? e.predLevel === 'High concern' : band(e.score).label === 'Critical')).length, color: '#F87171', filterVal: 'Alert' },
   ].map((s) => ({ ...s, active: s.isTotal ? !filter : filter === s.filterVal }));
   // Raw sum, not run through the Worry Index scoring — shown plainly here so
   // the "Tech calls < 1 per week" signal's presence in the score doesn't
@@ -2139,7 +2139,7 @@ function Dept({ employees, dept, filter, setFilter, setModal }) {
                   surfaced for any Trainer with a negative feedback report on
                   file — that's a direct signal worth an alert on its own,
                   independent of whether it's dragged the overall band down. */}
-              {!e.inactive && (e.bandLabel === 'Critical' || (dept === 'Trainer' && e.negFeedback > 0)) && (
+              {!e.inactive && ((e.bandLabel === 'Critical' || e.bandLabel === 'High concern') || (dept === 'Trainer' && e.negFeedback > 0)) && (
                 <span onClick={() => openAlertPreview(e)} style={{ fontSize: 10.5, color: '#F87171', border: '1px solid rgba(244,63,94,0.4)', borderRadius: 7, padding: '4px 8px', cursor: 'pointer' }}>
                   Alert
                 </span>
@@ -3055,7 +3055,7 @@ function PaPipCases({ employees, filter, setFilter, setModal }) {
     .map((e) => {
       const signalReport = computeSignalReport(e, { since: scoreSince });
       const signals = signalReport.filter((x) => x.status === 'fired');
-      return { ...e, signalReport, signals, score: computeWorryScore(signals) };
+      return { ...e, signalReport, signals, score: e.predScore ?? computeWorryScore(signals) };
     })
     .map(decorate)
     .filter((e) => !missing.length || missing.every((k) => missingDefs.find((d) => d.key === k)?.test(e)))
@@ -4321,7 +4321,7 @@ function WorryIndex({ employees, filter, setFilter, setModal }) {
   const windowedEmployees = employees.map((e) => {
     const signalReport = computeSignalReport(e, since ? { since, until } : {});
     const signals = signalReport.filter((s) => s.status === 'fired');
-    return { ...e, signalReport, signals, score: computeWorryScore(signals), trendNote: trendNoteFor(signals, windowTrendPhrase) };
+    return { ...e, signalReport, signals, score: e.predScore ?? computeWorryScore(signals), trendNote: e.predNote ?? trendNoteFor(signals, windowTrendPhrase) };
   });
   // score is non-null for every employee now (isScoredEmployee always
   // returns true) — the `!= null` check is just defensive.
@@ -4459,6 +4459,18 @@ function WorryIndex({ employees, filter, setFilter, setModal }) {
       <div>
         <div className="disp" style={{ fontSize: 16, fontWeight: 600, marginBottom: 4 }}>Bands</div>
         <div style={{ fontSize: 12.5, color: '#8A90A8', marginBottom: 14 }}>Every signal carries a credit weight — minor ±0.5, average ±1, major ±2. The running total places the NJ in one of four bands.</div>
+        <div style={{ fontSize: 12.5, color: '#8A90A8', marginBottom: 8 }}>Sales and Trainers use the <b style={{ color: '#E4E6F0' }}>prediction Worry Index</b> — the same score and level the weekly prediction reports use, refreshed every Monday. PT, FM and Recruitment keep the signal score below.</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 12, marginBottom: 12 }}>
+          {[['High concern', '#F43F5E', 'Sales −9 or below · Trainer −9 or below'], ['Watch', '#F59E0B', 'Sales −6 to −9 · Trainer −4 to −9'], ['OK', '#14B8A6', 'Above the Watch line']].map(([label, color, range]) => (
+            <div key={label} style={{ border: `1px solid ${color}4D`, background: `${color}12`, borderRadius: 14, padding: 18 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                <div className="disp" style={{ fontSize: 17, fontWeight: 600, color }}>{label}</div>
+                <div className="disp" style={{ fontSize: 20, fontWeight: 600, color }}>{bandCounts[label] || 0}</div>
+              </div>
+              <div className="mono" style={{ fontSize: 12, color: '#8A90A8', marginTop: 4 }}>{range}</div>
+            </div>
+          ))}
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
           {WORRY_BANDS.map((b) => (
             <div key={b.label} style={{ border: `1px solid ${b.color}4D`, background: `${b.color}12`, borderRadius: 14, padding: 18 }}>
@@ -5599,7 +5611,7 @@ function EmployeeModal({ emp, onClose }) {
   // useEmployeeActions/openAlertPreview above) — leaving the prop's
   // original value in place would leak whatever window was active on the
   // calling screen into the alert.
-  const d = decorate({ ...emp, score: computeWorryScore(allTimeSignals), signalReport: allTimeSignalReport, signals: allTimeSignals });
+  const d = decorate({ ...emp, score: emp.predScore ?? computeWorryScore(allTimeSignals), signalReport: allTimeSignalReport, signals: allTimeSignals });
 
   // Worry Index box + signal breakdown below ARE window-aware — same
   // Weekly/Monthly/6 Months/All time selector as the Worry Index screen,
@@ -5618,8 +5630,8 @@ function EmployeeModal({ emp, onClose }) {
   const windowTrendPhrase = isCustomWindow ? `between ${customRange.from || '…'} and ${customRange.to || '…'}` : windowDef.trendPhrase;
   const signalReport = computeSignalReport(emp, since ? { since, until } : {});
   const signals = signalReport.filter((s) => s.status === 'fired');
-  const score = computeWorryScore(signals);
-  const trendNote = trendNoteFor(signals, windowTrendPhrase);
+  const score = emp.predScore ?? computeWorryScore(signals);
+  const trendNote = emp.predNote ?? trendNoteFor(signals, windowTrendPhrase);
   const wd = decorate({ ...emp, score });
   const scored = score != null;
   const bandPct = scored ? Math.round(Math.max(0, Math.min(1, (score + 12) / 24)) * 100) + '%' : '0%';
@@ -5762,7 +5774,7 @@ function EmployeeModal({ emp, onClose }) {
             <div className="disp" style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>HR notes</div>
             <div style={{ border: '1px solid rgba(255,255,255,0.1)', borderRadius: 10, padding: '12px 14px', fontSize: 13, color: '#A8AEC4', lineHeight: 1.55, background: 'rgba(0,0,0,0.2)' }}>{emp.hrNote}</div>
             <div style={{ display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap' }}>
-              {d.bandLabel === 'Critical' && !d.inactive && (
+              {(d.bandLabel === 'Critical' || d.bandLabel === 'High concern') && !d.inactive && (
                 <span onClick={() => openAlertPreview(d, { onDone: onClose })} style={{ border: '1px solid rgba(245,158,11,0.45)', color: '#F59E0B', borderRadius: 8, padding: '7px 13px', fontSize: 12.5, cursor: 'pointer' }}>
                   Send feedback alert
                 </span>
